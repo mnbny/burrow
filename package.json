@@ -52,6 +52,7 @@
     "globals": "catalog:",
     "marked": "catalog:",
     "marked-gfm-heading-id": "catalog:",
+    "parse5": "catalog:",
     "playwright": "catalog:",
     "prettier": "catalog:",
     "prettier-plugin-packagejson": "catalog:",

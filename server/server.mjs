@@ -13,6 +13,8 @@ import loginScript from './components/login.client.mjs'
 import loginError from './components/login-error.html'
 import { markdownPage } from './components/markdown.mjs'
 import styles from './components/page.css'
+import { handleDataRequest, isScopedBurrowPath, prepareDeployStore, serveSdk } from './persistence.mjs'
+import { PersistenceError } from './persistence-core.mjs'
 
 const ROOT = process.env.DATA_DIR || '/data'
 const PORT = process.env.PORT || 8080
@@ -152,6 +154,8 @@ function deploy(req, res, urlPath) {
     )
 
   const replace = req.headers['x-replace'] === '1'
+  const resetData = req.headers['x-reset-data'] === '1'
+  if (resetData && !replace) return end(res, 400, 'reset-data requires replace')
   let project, preferred
   try {
     const [rawProject, rawSlug, extra] = urlPath.slice('/_deploy/'.length).split('/')
@@ -223,9 +227,10 @@ function deploy(req, res, urlPath) {
       scrub(staging)
 
       const destination = path.join(ROOT, project, preferred)
-      // Read settings at publication time so concurrent replacements inherit
-      // the latest settings, rather than those present when the upload began.
+      // Read settings and data at publication time so concurrent replacements inherit
+      // the latest state, rather than what was present when the upload began.
       const previous = replace && fs.existsSync(destination) ? readMeta(destination) : undefined
+      prepareDeployStore(staging, destination, { hasDestination: Boolean(previous), resetData })
       const now = Date.now()
       let expiresAt = days === 0 ? null : new Date(now + (days ?? 30) * 86_400_000).toISOString()
       if (days === undefined && previous) expiresAt = previous.expiresAt
@@ -272,7 +277,8 @@ function deploy(req, res, urlPath) {
         }
       }
       end(res, 200, `/${project}/${slug}/`)
-    } catch {
+    } catch (error) {
+      if (error instanceof PersistenceError) return fail(error.status, error.message)
       fail(500, 'deploy failed')
     }
   })
@@ -489,6 +495,16 @@ http
       const urlPath = req.url.split('?')[0]
       const search = new URLSearchParams(req.url.slice(urlPath.length))
       if (req.method === 'PUT' && urlPath.startsWith('/_deploy/')) return deploy(req, res, urlPath)
+      if (urlPath === '/_burrow/client.js') return serveSdk(req, res)
+      if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) return end(res, 404, 'not found')
+      if (isScopedBurrowPath(urlPath)) {
+        return handleDataRequest(req, res, urlPath, {
+          hasSession,
+          readMeta,
+          root: ROOT,
+          segmentRe: SEGMENT,
+        })
+      }
       if (req.method === 'POST') return login(req, res, urlPath, search)
       if (req.method === 'GET' || req.method === 'HEAD') return serve(req, res, urlPath, search)
       end(res, 405, 'method not allowed')
