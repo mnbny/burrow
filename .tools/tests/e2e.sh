@@ -210,6 +210,10 @@ ready
 check "expired deploy is swept at start" 404 "$(code "$url5")"
 check "non-expiring deploy survives the sweep" 200 "$(code "$url6")"
 
+if ! node persistence.mjs "$HOST"; then
+  check "persistence checks" passed failed
+fi
+
 HIDE_FOOTER=1 compose up -d --force-recreate --quiet-pull
 ready
 urlhidden=$(cli fixtures --project footer --slug public)
