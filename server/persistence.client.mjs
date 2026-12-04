@@ -1,0 +1,297 @@
+import {
+  createCollectionRecord,
+  deepClone,
+  DELETE_MARKER,
+  deleteCollectionRecord,
+  getCollectionRecord,
+  getSingleton,
+  getSnapshot,
+  isValidRecordId,
+  isValidResourceName,
+  listCollection,
+  normalizeConfig,
+  PersistenceError,
+  toJsonObject,
+  updateCollectionRecord,
+  updateSingleton,
+} from './persistence-core.mjs'
+
+const SEGMENT = /^[\w-][\w.-]*$/
+
+function captureScriptOrigin() {
+  const current = document.currentScript || document.querySelector('script[src*="/_burrow/client.js"]')
+  const src = current?.getAttribute('src') ? current.src : ''
+  if (!src) return null
+  try {
+    const url = new URL(src, location.href)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null
+  } catch {
+    return null
+  }
+}
+
+function resolveDeployApiBase(pathname) {
+  const raw = pathname.split('/').filter(Boolean)
+  if (raw.length < 2) return null
+  let project
+  let slug
+  try {
+    project = decodeURIComponent(raw[0])
+    slug = decodeURIComponent(raw[1])
+  } catch {
+    return null
+  }
+  if (!SEGMENT.test(project) || !SEGMENT.test(slug)) return null
+  if (project === '_burrow' || project === '_deploy') return null
+  return `/${encodeURIComponent(project)}/${encodeURIComponent(slug)}/_burrow/data`
+}
+
+function generateClientId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+function domReady() {
+  if (document.readyState !== 'loading') return Promise.resolve()
+  return new Promise(resolve => {
+    document.addEventListener('DOMContentLoaded', () => resolve(), { once: true })
+  })
+}
+
+function reportAsyncError(error) {
+  if (typeof reportError === 'function') reportError(error)
+  else
+    setTimeout(() => {
+      throw error
+    }, 0)
+}
+
+const scriptOrigin = captureScriptOrigin()
+const isHttpPage = location.protocol === 'http:' || location.protocol === 'https:'
+const apiBase =
+  isHttpPage && scriptOrigin !== null && location.origin === scriptOrigin
+    ? resolveDeployApiBase(location.pathname)
+    : null
+const mode = apiBase ? 'hosted' : 'local'
+
+let localStorePromise = null
+
+function getLocalStore() {
+  if (!localStorePromise) {
+    localStorePromise = (async () => {
+      let element = document.getElementById('burrow-config')
+      if (!element && document.readyState === 'loading') {
+        await domReady()
+        element = document.getElementById('burrow-config')
+      }
+      if (!element || element.tagName.toLowerCase() !== 'script') {
+        throw new PersistenceError(400, 'Missing <script id="burrow-config" type="application/json"> element.')
+      }
+      const mediaType = (element.getAttribute('type') || '').split(';')[0].trim().toLowerCase()
+      if (mediaType !== 'application/json') {
+        throw new PersistenceError(400, 'burrow-config script must have type="application/json".')
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(element.textContent || '')
+      } catch {
+        throw new PersistenceError(400, 'Invalid JSON in burrow-config.')
+      }
+      return normalizeConfig(parsed, generateClientId)
+    })()
+  }
+  return localStorePromise
+}
+
+async function request(path, { method = 'GET', body, allowRecordMissing = false } = {}) {
+  const headers = { Accept: 'application/json' }
+  const init = { credentials: 'same-origin', headers, method }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+
+  const response = await fetch(`${apiBase}${path}`, init)
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+  let payload = null
+  if (contentType === 'application/json') {
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+  }
+
+  if (!response.ok) {
+    if (allowRecordMissing && response.status === 404 && payload?.code === 'RECORD_NOT_FOUND') return null
+    const message = payload?.error || `Burrow request failed (${response.status}).`
+    throw new PersistenceError(response.status, message, payload?.code || 'REQUEST_FAILED')
+  }
+
+  if (contentType !== 'application/json') {
+    throw new PersistenceError(response.status, 'Expected JSON response from Burrow data API.', 'INVALID_RESPONSE')
+  }
+  return payload
+}
+
+function assertName(name, kind) {
+  if (!isValidResourceName(name)) {
+    throw new PersistenceError(400, `Invalid ${kind} name ${JSON.stringify(name)}.`, 'INVALID_NAME')
+  }
+}
+
+function assertId(id) {
+  if (!isValidRecordId(id)) {
+    throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+  }
+}
+
+const renderers = new Set()
+let renderSeq = 0
+
+async function snapshot() {
+  if (mode === 'local') return getSnapshot(await getLocalStore())
+  return request('')
+}
+
+async function refresh() {
+  const seq = ++renderSeq
+  const data = await snapshot()
+  if (seq === renderSeq) {
+    for (const render of [...renderers]) {
+      try {
+        await render(deepClone(data))
+      } catch (error) {
+        reportAsyncError(error)
+      }
+    }
+  }
+  return deepClone(data)
+}
+
+async function notifyRenderers() {
+  if (renderers.size === 0) {
+    renderSeq += 1
+    return
+  }
+  // Surface refresh or render errors independently so a committed write never rejects as failed.
+  try {
+    await refresh()
+  } catch (error) {
+    reportAsyncError(error)
+  }
+}
+
+function collection(name) {
+  const encodedName = typeof name === 'string' ? encodeURIComponent(name) : ''
+  return Object.freeze({
+    async list() {
+      assertName(name, 'collection')
+      if (mode === 'local') return listCollection(await getLocalStore(), name)
+      return request(`/collections/${encodedName}`)
+    },
+    async get(id) {
+      assertName(name, 'collection')
+      assertId(id)
+      if (mode === 'local') {
+        try {
+          return getCollectionRecord(await getLocalStore(), name, id)
+        } catch (error) {
+          if (error instanceof PersistenceError && error.code === 'RECORD_NOT_FOUND') return null
+          throw error
+        }
+      }
+      return request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { allowRecordMissing: true })
+    },
+    async create(record) {
+      assertName(name, 'collection')
+      const clean = toJsonObject(record, 'record')
+      const created =
+        mode === 'local'
+          ? createCollectionRecord(await getLocalStore(), name, clean, generateClientId)
+          : await request(`/collections/${encodedName}`, { method: 'POST', body: clean })
+      await notifyRenderers()
+      return created
+    },
+    async update(id, patch) {
+      assertName(name, 'collection')
+      assertId(id)
+      const clean = toJsonObject(patch, 'patch')
+      const updated =
+        mode === 'local'
+          ? updateCollectionRecord(await getLocalStore(), name, id, clean)
+          : await request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { method: 'PATCH', body: clean })
+      await notifyRenderers()
+      return updated
+    },
+    async delete(id) {
+      assertName(name, 'collection')
+      assertId(id)
+      if (mode === 'local') {
+        deleteCollectionRecord(await getLocalStore(), name, id)
+      } else {
+        await request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      }
+      await notifyRenderers()
+    },
+  })
+}
+
+function singleton(name) {
+  const encodedName = typeof name === 'string' ? encodeURIComponent(name) : ''
+  return Object.freeze({
+    async get() {
+      assertName(name, 'singleton')
+      if (mode === 'local') return getSingleton(await getLocalStore(), name)
+      return request(`/singletons/${encodedName}`)
+    },
+    async update(patch) {
+      assertName(name, 'singleton')
+      const clean = toJsonObject(patch, 'patch')
+      const updated =
+        mode === 'local'
+          ? updateSingleton(await getLocalStore(), name, clean)
+          : await request(`/singletons/${encodedName}`, { method: 'PATCH', body: clean })
+      await notifyRenderers()
+      return updated
+    },
+  })
+}
+
+async function mount(render) {
+  if (typeof render !== 'function') throw new TypeError('burrow.mount expects a render function.')
+  await domReady()
+  let data
+  let seq
+  // Observe renderSeq without incrementing it so concurrent mounts neither
+  // livelock each other nor cancel an in-flight post-write refresh.
+  do {
+    seq = renderSeq
+    data = await snapshot()
+  } while (seq !== renderSeq)
+  renderers.add(render)
+  try {
+    await render(deepClone(data))
+  } catch (error) {
+    renderers.delete(render)
+    throw error
+  }
+  return () => {
+    renderers.delete(render)
+  }
+}
+
+window.burrow = Object.freeze({
+  DELETE: DELETE_MARKER,
+  collection,
+  mode,
+  mount,
+  refresh,
+  singleton,
+  snapshot,
+})

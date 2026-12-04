@@ -55,7 +55,7 @@ export default tseslint.config(
   },
 
   {
-    files: ['server/components/*.client.mjs', '.tools/tests/viewer.mjs'],
+    files: ['server/**/*.client.mjs', '.tools/tests/viewer.mjs', '.tools/tests/persistence.mjs'],
     languageOptions: { globals: { ...globals.browser } },
   },
 
