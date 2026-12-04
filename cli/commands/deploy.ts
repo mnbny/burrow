@@ -65,6 +65,10 @@ export default defineCommand({
       description: 'Replace all files at --slug; keep existing auth and expiry unless supplied',
       type: 'boolean',
     },
+    'reset-data': {
+      description: 'Discard persisted data on --replace and reinitialize from the uploaded HTML',
+      type: 'boolean',
+    },
     auth: { description: 'user:pass basic auth required to view this deploy', type: 'string' },
     expires: {
       description: 'Days from this deploy until deletion; 0 keeps it forever (new deploy default: 30)',
@@ -80,6 +84,7 @@ export default defineCommand({
     if (!host) fail('Set BURROW_HOST or pass --host.')
     if (!token) fail('Set BURROW_TOKEN or pass --token.')
     if (args.replace && !args.slug) fail('--replace requires --slug.')
+    if (args['reset-data'] && !args.replace) fail('--reset-data requires --replace.')
     if (args.auth !== undefined && !/^[^:\r\n]+:[^\r\n]+$/.test(args.auth))
       fail('--auth must be a complete user:pass pair.')
 
@@ -99,6 +104,7 @@ export default defineCommand({
       authorization: `Bearer ${token}`,
       'x-burrow-version': manifest.version,
       ...(args.replace ? { 'x-replace': '1' } : {}),
+      ...(args['reset-data'] ? { 'x-reset-data': '1' } : {}),
       ...(expires !== undefined ? { 'x-expires': String(expires) } : {}),
       ...(args.auth ? { 'x-auth': args.auth } : {}),
     }).catch((error: Error) => fail(error.message))
