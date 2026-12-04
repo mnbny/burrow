@@ -23,9 +23,9 @@ Burrow also gives Markdown a readable preview and can put a sign-in page in fron
 
 ### Add a password
 
-If the site isn't public yet, put a login in front of it. Your agent updates the existing link with a username and password.
+If the site isn't public yet, put a password in front of it. Your agent protects the existing link, and visitors enter that password to open it.
 
-<img src=".github/assets/readme/protect-site.jpg" alt="you: Make that site private using reviewer and launch-demo. agent: runs burrow deploy ./dist --project burrow --slug launch --replace --auth reviewer:launch-demo and returns https://static.example.com/burrow/launch/. Visitors now sign in with those credentials.">
+<img src=".github/assets/readme/protect-site.jpg" alt="you: Make that site private using the password launch-demo. agent: runs burrow deploy ./dist --project burrow --slug launch --replace --password launch-demo and returns https://static.example.com/burrow/launch/. Visitors now enter that password.">
 
 ### Update the site, keep the link
 
@@ -91,7 +91,7 @@ Everything serves from one domain as `/{project}/{slug}/`.
 | `--slug` |  | Second URL path segment. Default: a random UUID. |
 | `--replace` |  | Replace all files at `--slug`, or create it if absent. Requires `--slug`. |
 | `--reset-data` | — | Discard saved data and initialize from the new HTML. Requires `--replace`. |
-| `--auth` |  | Complete `user:pass` pair required to view this deploy, via a sign-in page. Preserved on replacement when omitted. |
+| `--password` | — | Password required to view this deploy. Preserved on replacement when omitted. |
 | `--expires` |  | Days from this deploy until deletion. `0` keeps it forever. Default: 30 for a new deploy; the existing expiration date stays unchanged on replacement when omitted. |
 | `--host` | ✔\* | Server URL. |
 | `--token` | ✔\* | A deploy token. |
@@ -100,11 +100,13 @@ Everything serves from one domain as `/{project}/{slug}/`.
 
 The server slugifies names: `"My Report"` becomes `my-report`. A deployed `index.html` serves at the slug root; any other single file serves at its own name.
 
-A protected deploy shows a sign-in page. A correct sign-in sets a cookie for that deploy only, good for 30 days on that device. A server restart or a change to that deploy's credentials signs viewers out.
+A protected deploy asks for a password. A correct password sets a cookie for that deploy only, good for 30 days on that device. A server restart or a change to that deploy's password signs viewers out.
+
+Existing protected deploys keep their current password. Upgrade the server before using `--password`; older servers reject it.
 
 ```sh
 # password-protected, gone in 7 days
-burrow deploy ./coverage --project ci --slug pr-123 --auth me:secret --expires 7
+burrow deploy ./coverage --project ci --slug pr-123 --password secret --expires 7
 
 # a single file, kept forever
 burrow deploy report.html --project docs --expires 0
@@ -120,7 +122,7 @@ The same command creates the deploy if it does not exist. Replacement removes al
 
 When you omit `--expires`, replacement preserves the existing expiration date; permanent deploys stay permanent. A 30-day deploy replaced after 15 days still has 15 days left. Supply `--expires 30` to start a new 30-day countdown from replacement.
 
-When you omit `--auth`, replacement preserves the existing credentials. To change credentials, supply the complete `user:pass` pair. Partial or empty credentials are rejected. Content updates retain existing viewer sessions unless the credentials change.
+When you omit a password, replacement preserves the existing one. Supply `--password` to change it. Empty passwords, line breaks, and trailing spaces or tabs are rejected. Content updates retain existing viewer sessions unless the password changes.
 
 For a deploy that already uses [persistence](#persistence), `--replace` keeps saved data and ignores new embedded defaults. Adding, removing, or changing collection/singleton declarations, or removing the config, requires `--replace --reset-data`; otherwise the live deploy stays unchanged. Declaration order and record fields do not count as contract changes. The reset flag also works when declarations are unchanged.
 
@@ -139,7 +141,7 @@ Open a deployed `.md` or `.markdown` file in a browser to read it in the built-i
 | `?raw=1`                 | Original source as plain text, without the viewer. |
 | `?download=1`            | Download the original file.                        |
 
-Scripts that do not request `text/html` receive the original Markdown. The viewer supports tables, task lists, fenced code blocks, and links to document sections. Relative links and images resolve from the document URL; deploy their assets in the same directory structure. Viewing credentials protect all modes and downloads.
+Scripts that do not request `text/html` receive the original Markdown. The viewer supports tables, task lists, fenced code blocks, and links to document sections. Relative links and images resolve from the document URL; deploy their assets in the same directory structure. The deploy's password protects all modes and downloads.
 
 Markdown previews sanitize embedded HTML and leave the uploaded file unchanged.
 
@@ -200,7 +202,7 @@ Reads and writes return promises. Reads return copies; collection lists use inse
 
 The page supplies its rendering code. Failed mutations reject without triggering a render. A render failure after a successful write is reported separately. Other viewers see changes on reload or `refresh()`; there is no live synchronization.
 
-Data belongs to the deploy, survives restarts, follows the [replacement rules](#burrow-deploy), and expires with its files. Its viewing login also protects the data API. Without `--auth`, anyone with the URL can read and change data, including through scripts outside the browser. Deploys share one origin, so another page on that origin can use an already-authorized browser session.
+Data belongs to the deploy, survives restarts, follows the [replacement rules](#burrow-deploy), and expires with its files. Its viewing password also protects the data API. Without a password, anyone with the URL can read and change data, including through scripts outside the browser. Deploys share one origin, so another page on that origin can use an already-authorized browser session.
 
 Only one root HTML file may declare the config. Other hosted pages in the same deploy can use the client without a config of their own. Without a config there is no data store. The root folder name `_burrow` is reserved, even on static deploys.
 

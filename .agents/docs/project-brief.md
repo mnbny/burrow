@@ -14,7 +14,7 @@ burrow is a self-hosted host for static sites, built for personal use. The owner
 
 - One domain serves every deploy, addressed by path. The host does not support subdomains. Because deploys share one origin, path-scoped sessions do not isolate one deploy's JavaScript from another deploy in an authenticated browser.
 - The host serves static files and optional per-deploy JSON persistence. The host does not build deploys or execute uploaded code on the server. A browser viewer displays Markdown and leaves uploaded files unchanged.
-- A deploy requires a bearer token. A deploy may require viewing credentials, entered through a sign-in page, to protect both its files and its saved data.
+- A deploy requires a bearer token. A deploy may require one shared password to protect both its files and its saved data. Viewers enter the password without a username.
 - This is a personal tool, not a product. There are no field schemas, migrations, global shared databases, local preview servers, browser storage fallbacks, live synchronization, revisions, rollbacks, analytics, teams, plans, or account management.
 
 ## Direction

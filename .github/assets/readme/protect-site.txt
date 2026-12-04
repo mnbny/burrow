@@ -1,6 +1,6 @@
-you  Make that site private. Use reviewer / launch-demo.
+you  Make that site private. Use the password launch-demo.
 
-agent  › burrow deploy ./dist --project burrow --slug launch --replace --auth reviewer:launch-demo
+agent  › burrow deploy ./dist --project burrow --slug launch --replace --password launch-demo
          https://static.example.com/burrow/launch/
 
-       Same link. Visitors now sign in with those credentials.
+       Same link. Visitors now enter that password.

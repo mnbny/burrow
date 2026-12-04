@@ -8,7 +8,7 @@ A small self-hosted home for static sites. Upload your files and share a URL.
 | ---------------- | ------------------------------------------------- | ------ |
 | Static hosting   | HTML, CSS, JavaScript, and other static files     | Ready  |
 | Markdown viewer  | Readable previews, raw source, and downloads      | Ready  |
-| Protected pages  | Username and password sign-in for private links   | Ready  |
+| Protected pages  | A shared password for private links               | Ready  |
 | Same-URL updates | Replace a deploy without changing the shared link | Ready  |
 
 > One container. Your domain. Files that clean up after themselves.
