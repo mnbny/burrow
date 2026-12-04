@@ -4,7 +4,7 @@ let timer
 
 function dismiss() {
   clearTimeout(timer)
-  if (toast.contains(document.activeElement)) document.getElementById('u').focus()
+  if (toast.contains(document.activeElement)) document.getElementById('p').focus()
   toast.remove()
 }
 

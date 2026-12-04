@@ -47,14 +47,14 @@ if ! (cd ../.. && pnpm exec tsx .tools/scripts/pack-check.ts "$HOST"); then
   check "npm package checks" passed failed
 fi
 
-url=$(cli fixtures --project reports --slug smoke --auth me:secret)
+url=$(cli fixtures --project reports --slug smoke --password secret)
 check "deploy prints the url" "$HOST/reports/smoke/" "$url"
 jar=$(mktemp)
 check "protected page needs auth" 401 "$(code "$HOST/reports/smoke/")"
-check "navigation gets the sign-in page" 'Sign in' "$(curl -s -H 'Accept: text/html' "$HOST/reports/smoke/" | grep -o 'Sign in' | head -1)"
+check "navigation gets the password page" 'This page is protected.' "$(curl -s -H 'Accept: text/html' "$HOST/reports/smoke/" | grep -o 'This page is protected.' | head -1)"
 check "asset request gets a bare 401" 401 "$(code "$HOST/reports/smoke/style.css")"
-check "wrong password is rejected" 401 "$(curl -s -o /dev/null -w '%{http_code}' --data 'username=me&password=nope' "$HOST/reports/smoke/")"
-check "login grants a session" 303 "$(curl -s -o /dev/null -w '%{http_code}' -c "$jar" --data 'username=me&password=secret' "$HOST/reports/smoke/")"
+check "wrong password is rejected" 401 "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=nope' "$HOST/reports/smoke/")"
+check "login grants a session" 303 "$(curl -s -o /dev/null -w '%{http_code}' -c "$jar" --data 'password=secret' "$HOST/reports/smoke/")"
 check "protected page serves with session" 200 "$(code -b "$jar" "$HOST/reports/smoke/")"
 check "html arrives intact" '<h1>smoke</h1>' "$(curl -s -b "$jar" "$HOST/reports/smoke/" | grep -o '<h1>smoke</h1>')"
 check "asset mime type" text/css "$(curl -s -o /dev/null -w '%{content_type}' -b "$jar" "$HOST/reports/smoke/style.css")"
@@ -117,9 +117,9 @@ check "protected source needs auth" 401 "$(code "$HOST/reports/smoke/report.md?r
 check "protected download needs auth" 401 "$(code "$HOST/reports/smoke/report.md?download=1")"
 check "session allows protected viewer" 200 "$(code -b "$jar" -H 'Accept: text/html' "$HOST/reports/smoke/report.md")"
 check "session allows protected source" "$(cat fixtures/report.md)" "$(curl -fsS -b "$jar" "$HOST/reports/smoke/report.md?raw=1")"
-check "sign-in preserves raw view" '/reports/smoke/report.md?view=raw' "$(curl -s -D - -o /dev/null --data 'username=me&password=secret' "$HOST/reports/smoke/report.md?view=raw" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
-check "sign-in preserves download" '/reports/smoke/report.md?download=1' "$(curl -s -D - -o /dev/null --data 'username=me&password=secret' "$HOST/reports/smoke/report.md?download=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
-check "sign-in redirect stays local with a double slash" '/reports/smoke/report.md?view=raw' "$(curl -s -D - -o /dev/null --data 'username=me&password=secret' "$HOST//reports/smoke/report.md?view=raw" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "sign-in preserves raw view" '/reports/smoke/report.md?view=raw' "$(curl -s -D - -o /dev/null --data 'password=secret' "$HOST/reports/smoke/report.md?view=raw" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "sign-in preserves download" '/reports/smoke/report.md?download=1' "$(curl -s -D - -o /dev/null --data 'password=secret' "$HOST/reports/smoke/report.md?download=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "sign-in redirect stays local with a double slash" '/reports/smoke/report.md?view=raw' "$(curl -s -D - -o /dev/null --data 'password=secret' "$HOST//reports/smoke/report.md?view=raw" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 
 if ! node viewer.mjs "$url2" "$HOST/reports/smoke/"; then
   check "Markdown browser checks" passed failed
@@ -217,7 +217,7 @@ fi
 HIDE_FOOTER=1 compose up -d --force-recreate --quiet-pull
 ready
 urlhidden=$(cli fixtures --project footer --slug public)
-urllogin=$(cli fixtures --project footer --slug protected --auth me:secret)
+urllogin=$(cli fixtures --project footer --slug protected --password secret)
 for page in "${urlhidden}report.md" "${urlhidden}report.md?view=raw" "$urllogin"; do
   check "built-in page still renders with HIDE_FOOTER" '<!doctype html>' "$(curl -s -H 'Accept: text/html' "$page" | head -1)"
   check "HIDE_FOOTER removes the footer from $page" '' "$(curl -s -H 'Accept: text/html' "$page" | awk '/<footer/{print}')"

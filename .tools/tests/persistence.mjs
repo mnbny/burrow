@@ -800,7 +800,7 @@ try {
   )
   console.log('ok: collection/singleton CRUD, depth/name/key rules, CSRF/size guards, and rejection safety')
 
-  const secretUrl = await cli(siteV1, ['--slug', 'secret', '--replace', '--auth', 'alice:pass1'])
+  const secretUrl = await cli(siteV1, ['--slug', 'secret', '--replace', '--password', 'pass1'])
   const secretApi = `${secretUrl}_burrow/data`
   const unauthHtmlAccept = await fetch(secretApi, { headers: { accept: 'text/html' } })
   assert.equal(unauthHtmlAccept.status, 401)
@@ -820,7 +820,7 @@ try {
   const authCtx = await browser.newContext()
   const authPage = await authCtx.newPage()
   await authPage.goto(secretUrl)
-  await authPage.getByLabel('Username').fill('alice')
+  assert.equal(await authPage.locator('[name="username"]').count(), 0)
   await authPage.getByLabel('Password').fill('pass1')
   await authPage.getByRole('button', { name: 'Continue' }).click()
   await authPage.waitForURL(secretUrl)
@@ -832,19 +832,19 @@ try {
   const aliceLogin = await fetch(secretUrl, {
     method: 'POST',
     redirect: 'manual',
-    body: new URLSearchParams({ username: 'alice', password: 'pass1' }),
+    body: new URLSearchParams({ password: 'pass1' }),
   })
   assert.equal(aliceLogin.status, 303)
   const aliceCookie = aliceLogin.headers.get('set-cookie').split(';')[0]
   assert.equal((await fetch(secretApi, { headers: { cookie: aliceCookie } })).status, 200)
 
-  await cli(siteV1, ['--slug', 'secret', '--replace', '--auth', 'bob:pass2'])
+  await cli(siteV1, ['--slug', 'secret', '--replace', '--password', 'pass2'])
   assert.equal((await fetch(secretApi, { headers: { cookie: aliceCookie } })).status, 401)
 
   const bobLogin = await fetch(secretUrl, {
     method: 'POST',
     redirect: 'manual',
-    body: new URLSearchParams({ username: 'bob', password: 'pass2' }),
+    body: new URLSearchParams({ password: 'pass2' }),
   })
   assert.equal(bobLogin.status, 303)
   const bobCookie = bobLogin.headers.get('set-cookie').split(';')[0]
@@ -869,14 +869,14 @@ try {
   })
   await new Promise(resolve => slowReq.write(slowPayload.subarray(0, 10), resolve))
   await delay(100)
-  await cli(siteV1, ['--slug', 'secret', '--replace', '--auth', 'carol:pass3'])
+  await cli(siteV1, ['--slug', 'secret', '--replace', '--password', 'pass3'])
   slowReq.end(slowPayload.subarray(10))
   assert.equal(await slowDone, 401)
 
   const carolLogin = await fetch(secretUrl, {
     method: 'POST',
     redirect: 'manual',
-    body: new URLSearchParams({ username: 'carol', password: 'pass3' }),
+    body: new URLSearchParams({ password: 'pass3' }),
   })
   const carolCookie = carolLogin.headers.get('set-cookie').split(';')[0]
   const carolSnap = await (await fetch(secretApi, { headers: { cookie: carolCookie } })).json()

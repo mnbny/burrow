@@ -290,7 +290,7 @@ export function handleDataRequest(req, res, urlPath, { root, segmentRe, readMeta
       } catch {
         throw new PersistenceError(404, 'Deploy not found.', 'DEPLOY_NOT_FOUND')
       }
-      if (meta.auth && !hasSession(req, slugKey, meta.auth)) {
+      if (meta.password && !hasSession(req, slugKey, meta.password)) {
         throw new PersistenceError(401, 'Authentication required.', 'AUTH_REQUIRED')
       }
     }

@@ -59,23 +59,27 @@ const SEGMENT = /^[\w-][\w.-]*$/ // a leading dot is excluded so a slug can neve
 const MAX_BODY = (Number(process.env.MAX_BODY_MB) || 50) * 1024 * 1024
 const MAX_EXTRACTED = 10 * MAX_BODY // gzip expands, so the output needs its own cap
 
-const readMeta = dir => JSON.parse(fs.readFileSync(path.join(dir, '.meta.json'), 'utf8'))
+const readMeta = dir => {
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, '.meta.json'), 'utf8'))
+  // Existing deploys store user:pass; their password still opens the page.
+  return { ...meta, password: meta.auth?.slice(meta.auth.indexOf(':') + 1) }
+}
 
 // Sessions are HMAC tokens under a per-boot key: stateless to verify, and a
 // restart signs everyone out rather than persisting a secret anywhere.
 const SECRET = randomBytes(32)
 const COOKIE = 'mb_burrow'
-const sessionToken = (slugKey, auth) =>
+const sessionToken = (slugKey, password) =>
   createHmac('sha256', SECRET)
-    .update(JSON.stringify([slugKey, auth]))
+    .update(JSON.stringify([slugKey, password]))
     .digest('base64url')
 
 // Hashing both sides first permits a timing-safe compare of unequal lengths.
 const safeEqual = (a, b) =>
   timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 
-const hasSession = (req, slugKey, auth) => {
-  const token = sessionToken(slugKey, auth)
+const hasSession = (req, slugKey, password) => {
+  const token = sessionToken(slugKey, password)
   return (req.headers.cookie || '')
     .split(/;\s*/)
     .some(c => c.startsWith(`${COOKIE}=`) && safeEqual(c.slice(COOKIE.length + 1), token))
@@ -94,22 +98,12 @@ const LOGIN_PAGE = `<!doctype html>
   <body class="bg-base-100 font-sans text-base-content antialiased selection:bg-primary selection:text-primary-content">
     <div class="mx-auto flex min-h-dvh w-full max-w-7xl flex-col px-5 py-7 sm:px-8 sm:py-10">
       <main class="flex flex-1 items-center justify-center py-6">
-        <section aria-labelledby="sign-in-title" class="w-full max-w-md border-2 border-primary p-5 sm:p-7">
-          <header class="text-center sm:text-left">
-            <h1 id="sign-in-title" class="font-display text-3xl leading-tight font-bold tracking-[-0.025em] sm:text-4xl">
-              <span class="-mx-[0.05em] -my-[0.2em] inline-block bg-linear-to-b from-primary-gradient-from to-primary-gradient-to bg-clip-text px-[0.05em] py-[0.2em] text-transparent">Sign in</span>
-            </h1>
-            <p class="mt-3 text-base leading-7 text-base-content/65">This page is protected.</p>
-          </header>
+        <section aria-labelledby="protected-message" class="w-full max-w-md border-2 border-primary p-5 sm:p-7">
+          <p id="protected-message" class="text-center text-base leading-7 text-base-content/65">This page is protected.</p>
           <form method="post" action="" class="mt-7 grid gap-5">
             <div>
-              <label for="u" class="block bg-primary px-3 py-3 font-mono text-xs font-bold tracking-[0.08em] text-primary-content uppercase sm:text-sm">Username</label>
-              <input id="u" name="username" autocomplete="username" placeholder="username" required autofocus
-                class="h-14 w-full min-w-0 rounded-none border-2 border-primary bg-base-100 px-4 text-base font-medium outline-none placeholder:text-base-content/45 focus:shadow-[4px_4px_0] focus:shadow-focus" />
-            </div>
-            <div>
               <label for="p" class="block bg-primary px-3 py-3 font-mono text-xs font-bold tracking-[0.08em] text-primary-content uppercase sm:text-sm">Password</label>
-              <input id="p" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required
+              <input id="p" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required autofocus
                 class="h-14 w-full min-w-0 rounded-none border-2 border-primary bg-base-100 px-4 text-base font-medium outline-none placeholder:text-base-content/45 focus:shadow-[4px_4px_0] focus:shadow-focus" />
             </div>
             <button type="submit" class="outline-button btn mt-2 mb-1 h-14 w-full text-base sm:text-lg">Continue</button>
@@ -173,7 +167,7 @@ function deploy(req, res, urlPath) {
   if (days !== undefined && (!Number.isFinite(days) || days < 0 || days > 36_500))
     return end(res, 400, 'bad expiration')
   const auth = req.headers['x-auth']
-  if (auth !== undefined && !/^[^:\r\n]+:[^\r\n]+$/.test(auth)) return end(res, 400, 'bad auth: expected user:pass')
+  if (auth !== undefined && !/^[^:\r\n]*:[^\r\n]+$/.test(auth)) return end(res, 400, 'bad auth: expected :password')
 
   if (Number(req.headers['content-length']) > MAX_BODY) return end(res, 413, 'too large')
 
@@ -303,7 +297,7 @@ function serve(req, res, urlPath, search) {
     const slugDir = path.join(ROOT, parts[0], parts[1])
     let expected
     try {
-      expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).auth : undefined
+      expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).password : undefined
     } catch {
       // The sweep can remove the slug mid-request.
       return end(res, 404, 'not found')
@@ -374,7 +368,7 @@ function login(req, res, urlPath, search) {
   const slugDir = path.join(ROOT, parts[0], parts[1])
   let expected
   try {
-    expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).auth : undefined
+    expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).password : undefined
   } catch {
     return end(res, 404, 'not found')
   }
@@ -388,7 +382,7 @@ function login(req, res, urlPath, search) {
   req.on('end', () => {
     try {
       const form = new URLSearchParams(body)
-      const given = `${form.get('username') ?? ''}:${form.get('password') ?? ''}`
+      const given = form.get('password') ?? ''
       if (!safeEqual(given, expected)) return loginPage(res, true)
 
       const slugKey = `${parts[0]}/${parts[1]}`

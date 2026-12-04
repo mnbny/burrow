@@ -39,11 +39,11 @@ const metadata = async slug => {
 const lifetime = meta => (meta.expiresAt === null ? 0 : Date.parse(meta.expiresAt) - Date.parse(meta.deployedAt))
 const day = 86_400_000
 const root = `${host}/replacement/notes/`
-const login = (username, password) =>
+const login = password =>
   fetch(root, {
     method: 'POST',
     redirect: 'manual',
-    body: new URLSearchParams({ username, password }),
+    body: new URLSearchParams({ password }),
   })
 const upload = (endpoint, headers, body = '') =>
   fetch(`${host}/_deploy/${endpoint}`, {
@@ -94,7 +94,7 @@ try {
     '/data/replacement/notes/.meta.json',
     JSON.stringify(before),
   ])
-  const signedIn = await login('alice', 'secret')
+  const signedIn = await login('secret')
   assert.equal(signedIn.status, 303)
   const cookie = signedIn.headers.get('set-cookie').split(';')[0]
 
@@ -109,7 +109,8 @@ try {
   assert(Date.parse(after.deployedAt) > Date.parse(before.deployedAt))
   console.log('ok: replacement keeps its URL, removes old files, and preserves auth, sessions, and expiration date')
 
-  assert.equal(await cli(path.join(second, 'report.md'), args), `${root}report.md`)
+  assert.equal(await cli(path.join(second, 'report.md'), [...args, '--password', 'secret']), `${root}report.md`)
+  assert.equal((await metadata('notes')).auth, ':secret')
   assert.equal(await status(`${root}new.txt`, cookie), 404)
   assert.equal(await contents(`${root}report.md?raw=1`, cookie), '# Second version\n')
   assert.equal(await contents(`${root}report.md?download=1`, cookie), '# Second version\n')
@@ -122,12 +123,11 @@ try {
   assert(Date.parse(renewed.expiresAt) > Date.parse(before.expiresAt))
   console.log('ok: an explicit --expires 30 starts a new 30-day countdown')
 
-  await cli(first, [...args, '--auth', 'bob:new:secret', '--expires', '0'])
+  await cli(first, [...args, '--password', 'new:secret', '--expires', '0'])
   assert.equal(await status(`${root}report.md`, cookie), 401)
-  assert.equal((await login('alice', 'secret')).status, 401)
-  assert.equal((await login('alice', 'new:secret')).status, 401)
-  assert.equal((await login('bob', 'secret')).status, 401)
-  const newSignIn = await login('bob', 'new:secret')
+  assert.equal((await login('secret')).status, 401)
+  assert.equal((await login('bob:new:secret')).status, 401)
+  const newSignIn = await login('new:secret')
   assert.equal(newSignIn.status, 303)
   const newCookie = newSignIn.headers.get('set-cookie').split(';')[0]
   await cli(second, args)
@@ -135,9 +135,9 @@ try {
   assert.equal(await contents(`${root}report.md`, newCookie), '# Second version\n')
   await cli(second, [...args, '--expires', '2'])
   const overridden = await metadata('notes')
-  assert.equal(overridden.auth, 'bob:new:secret')
+  assert.equal(overridden.auth, ':new:secret')
   assert.equal(lifetime(overridden), 2 * day)
-  await cli(second, [...args, '--auth', 'carol:secret'])
+  await cli(second, [...args, '--password', 'secret'])
   assert.equal((await metadata('notes')).expiresAt, overridden.expiresAt)
   console.log(
     'ok: explicit settings override, permanent lifetime survives, and changed credentials revoke old sessions',
@@ -155,8 +155,29 @@ try {
   await assert.rejects(cli(first, ['--replace']), error => /--replace requires --slug/.test(error.stderr))
   for (const auth of ['', 'alice', 'alice:', ':secret']) {
     await assert.rejects(cli(first, [...args, '--auth', auth]), error => /complete user:pass pair/.test(error.stderr))
-    assert.equal((await upload('replacement/notes', { 'x-auth': auth })).status, 400)
+    if (auth !== ':secret') assert.equal((await upload('replacement/notes', { 'x-auth': auth })).status, 400)
   }
+  for (const password of ['', 'line\nbreak', 'line\rbreak', 'secret\n', 'secret\r']) {
+    await assert.rejects(cli(first, [...args, '--password', password]), error =>
+      /non-empty, without line breaks/.test(error.stderr),
+    )
+  }
+  for (const password of ['secret ', 'secret\t', '   ', '\t']) {
+    for (const launcher of [cliPath, bundlePath]) {
+      for (const [flag, value] of [
+        ['--password', password],
+        ['--auth', `alice:${password}`],
+      ]) {
+        await assert.rejects(cli(first, [...args, flag, value], launcher), error =>
+          /trailing spaces or tabs/.test(error.stderr),
+        )
+      }
+    }
+  }
+  await assert.rejects(cli(first, [...args, '--password', 'secret', '--auth', 'alice:secret']), error =>
+    /Use either --password or --auth/.test(error.stderr),
+  )
+  assert.equal((await upload('replacement/notes', { 'x-auth': ':' })).status, 400)
   assert.equal((await upload('replacement', {})).status, 400)
   assert.equal((await upload('replacement/notes', { 'x-expires': '-1' })).status, 400)
   assert.equal((await upload('replacement/notes', { authorization: 'Bearer wrong' })).status, 401)
@@ -164,7 +185,7 @@ try {
   assert.equal((await upload('replacement/notes', {}, gzipSync('not a tar archive'))).status, 400)
   assert.deepEqual(await metadata('notes'), intact)
   assert.equal(await status(`${root}report.md`), 401)
-  const currentSignIn = await login('carol', 'secret')
+  const currentSignIn = await login('secret')
   assert.equal(currentSignIn.status, 303)
   const currentCookie = currentSignIn.headers.get('set-cookie').split(';')[0]
   assert.equal(await contents(`${root}report.md`, currentCookie), '# Second version\n')
@@ -241,15 +262,15 @@ try {
 
   const concurrentStart = Date.now()
   const results = await Promise.all([
-    cli(first, [...args, '--auth', 'latest:password', '--expires', '3']),
+    cli(first, [...args, '--password', 'password', '--expires', '3']),
     cli(second, args),
   ])
   assert.deepEqual(results, [root, root])
   const concurrent = await metadata('notes')
-  assert.equal(concurrent.auth, 'latest:password')
+  assert.equal(concurrent.auth, ':password')
   assert(Date.parse(concurrent.expiresAt) >= concurrentStart + 3 * day)
   assert(Date.parse(concurrent.expiresAt) <= Date.now() + 3 * day)
-  const concurrentSignIn = await login('latest', 'password')
+  const concurrentSignIn = await login('password')
   assert.equal(concurrentSignIn.status, 303)
   const concurrentCookie = concurrentSignIn.headers.get('set-cookie').split(';')[0]
   const final = await contents(`${root}report.md`, concurrentCookie)
@@ -263,7 +284,7 @@ try {
   const downloadRoot = await cli(first, ['--slug', 'download', '--replace'])
   const download = await fetch(`${downloadRoot}large.bin`)
   assert.equal(download.status, 200)
-  await cli(second, ['--slug', 'download', '--replace', '--auth', 'reader:password'])
+  await cli(second, ['--slug', 'download', '--replace', '--password', 'password'])
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), originalDownload)
   assert.equal(await status(`${downloadRoot}report.md`), 401)
   console.log('ok: an ongoing download finishes with its original bytes across replacement')

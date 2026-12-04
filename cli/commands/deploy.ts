@@ -69,7 +69,8 @@ export default defineCommand({
       description: 'Discard persisted data on --replace and reinitialize from the uploaded HTML',
       type: 'boolean',
     },
-    auth: { description: 'user:pass basic auth required to view this deploy', type: 'string' },
+    password: { description: 'Password required to view this deploy', type: 'string' },
+    auth: { description: 'Legacy user:pass credentials; use --password instead', type: 'string' },
     expires: {
       description: 'Days from this deploy until deletion; 0 keeps it forever (new deploy default: 30)',
       type: 'string',
@@ -85,8 +86,13 @@ export default defineCommand({
     if (!token) fail('Set BURROW_TOKEN or pass --token.')
     if (args.replace && !args.slug) fail('--replace requires --slug.')
     if (args['reset-data'] && !args.replace) fail('--reset-data requires --replace.')
-    if (args.auth !== undefined && !/^[^:\r\n]+:[^\r\n]+$/.test(args.auth))
-      fail('--auth must be a complete user:pass pair.')
+    if (args.password !== undefined && args.auth !== undefined) fail('Use either --password or --auth, not both.')
+    if (args.password !== undefined && (!args.password || /[\r\n]|[ \t]$/.test(args.password)))
+      fail('--password must be non-empty, without line breaks or trailing spaces or tabs.')
+    if (args.auth !== undefined && (!/^[^:]+:.+$/.test(args.auth) || /[\r\n]|[ \t]$/.test(args.auth)))
+      fail('--auth must be a complete user:pass pair, without line breaks or trailing spaces or tabs.')
+    // The empty username makes older servers reject this instead of silently deploying a public page.
+    const auth = args.password === undefined ? args.auth : `:${args.password}`
 
     const target = await stat(args.dir).catch(() => null)
     if (!target?.isDirectory() && !target?.isFile()) fail(`Not a directory or file: ${args.dir}`)
@@ -106,7 +112,7 @@ export default defineCommand({
       ...(args.replace ? { 'x-replace': '1' } : {}),
       ...(args['reset-data'] ? { 'x-reset-data': '1' } : {}),
       ...(expires !== undefined ? { 'x-expires': String(expires) } : {}),
-      ...(args.auth ? { 'x-auth': args.auth } : {}),
+      ...(auth ? { 'x-auth': auth } : {}),
     }).catch((error: Error) => fail(error.message))
 
     const body = (await response.text()).trim()
