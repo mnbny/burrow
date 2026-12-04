@@ -2,20 +2,20 @@
 
 ## Purpose
 
-burrow is a self-hosted host for any static site, for personal use. It exists so the owner and the owner's coding agents can publish static content programmatically and share it at a URL: build reports, demos, one-off pages. Deploys are ephemeral by design, so published content removes itself. It implements only the deploy workflow of a static host such as surge.sh, nothing else.
+burrow is a self-hosted host for static sites, built for personal use. The owner and coding agents publish static content programmatically and share it at a URL, such as build reports, demos, and one-off pages. Static pages may use optional per-deploy JSON persistence for task status, toggles, and item order. Deploys are ephemeral by design, so the server deletes expired files and saved data automatically.
 
 ## Vocabulary
 
 - Project: the first URL path segment. A project groups related deploys.
-- Slug: the second URL path segment. A slug identifies one deploy. When the deployer does not name a slug, the slug defaults to a random UUID.
-- Deploy: the upload of a directory of static files to one project and slug. By default, a taken slug receives a unique suffix and the existing deploy stays unchanged. Explicit replacement publishes all new files at the same slug and removes the old files. Replacement retains no previous versions. Deploys are ephemeral: each deploy expires after a number of days, 30 by default, and the server deletes expired deploys. A deploy may opt out of expiration.
+- Slug: the second URL path segment. A slug identifies one deploy. When the deployer omits a slug, the server generates a random UUID.
+- Deploy: the upload of a directory or a single static file to one project and slug. By default, a taken slug receives a unique suffix and the existing deploy stays unchanged. Explicit replacement publishes all new files at the same slug and removes old files. Replacement retains no previous versions. Each deploy expires after 30 days by default, and the server deletes expired deploys together with their saved data. A deploy may opt out of expiration.
 
 ## Boundaries
 
-- One domain serves everything, addressed by path. There is no subdomain support.
-- Content is static files only. The host does not build or execute deployments. A browser viewer displays Markdown without changing the uploaded files.
-- A deploy requires a bearer token. A deploy may require viewing credentials, entered through a sign-in page.
-- This is not a product. There are no revisions, rollbacks, analytics, teams, plans, or account management, and none are planned.
+- One domain serves every deploy, addressed by path. The host does not support subdomains. Because deploys share one origin, path-scoped sessions do not isolate one deploy's JavaScript from another deploy in an authenticated browser.
+- The host serves static files and optional per-deploy JSON persistence. The host does not build deploys or execute uploaded code on the server. A browser viewer displays Markdown and leaves uploaded files unchanged.
+- A deploy requires a bearer token. A deploy may require viewing credentials, entered through a sign-in page, to protect both its files and its saved data.
+- This is a personal tool, not a product. There are no field schemas, migrations, global shared databases, local preview servers, browser storage fallbacks, live synchronization, revisions, rollbacks, analytics, teams, plans, or account management.
 
 ## Direction
 
