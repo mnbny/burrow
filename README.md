@@ -41,11 +41,9 @@ New deploys last 30 days by default. If you still need the site, ask for a fresh
 
 <img src=".github/assets/readme/expiry-site.jpg" alt="you: Keep the site for another 30 days. agent: runs burrow deploy ./dist --project burrow --slug launch --replace --expires 30; the countdown restarts and the login stays unchanged. you: Keep it permanently instead. agent: runs the same command with --expires 0; the deploy no longer expires. Both commands return https://static.example.com/burrow/launch/.">
 
-### Add persistence to a static page
+### Add dynamic data
 
-Your static page might need to save form responses or remember changes to a list. Ask your agent to add [persistence](#persistence). Burrow gives the page its own saved data, without a separate database or backend to set up.
-
-For example, a report can let people mark tasks done and reorder them. Those changes survive reloads and are shared with everyone who can open the page. You can try the page locally with embedded sample data before deploying it. Saved data follows the site's login and expiration, and stays when you update the page.
+Some pages need to change after you deploy them, like a report where people check off tasks or a form that collects answers. Ask your agent to add [dynamic data](#dynamic-data). Burrow saves the changes with the deploy and shares them with everyone who can open the page. There's no database or backend to set up. Agents can read and update the data directly too, even behind a password.
 
 ## CLI
 
@@ -100,7 +98,13 @@ Everything serves from one domain as `/{project}/{slug}/`.
 
 The server slugifies names: `"My Report"` becomes `my-report`. A deployed `index.html` serves at the slug root; any other single file serves at its own name.
 
-A protected deploy asks for a password. A correct password sets a cookie for that deploy only, good for 30 days on that device. A server restart or a change to that deploy's password signs viewers out.
+A protected deploy asks for a password. A correct password sets a cookie for that deploy only, good for 30 days on that device. A server restart or a change to that deploy's password signs viewers out. Browsers, including headless ones, sign in through the password page.
+
+Scripts and agents can instead send the password with each request using HTTP Basic auth. Burrow ignores the username:
+
+```sh
+curl -u :launch-demo https://static.example.com/burrow/launch/
+```
 
 Existing protected deploys keep their current password. Upgrade the server before using `--password`; older servers reject it.
 
@@ -124,11 +128,15 @@ When you omit `--expires`, replacement preserves the existing expiration date; p
 
 When you omit a password, replacement preserves the existing one. Supply `--password` to change it. Empty passwords, line breaks, and trailing spaces or tabs are rejected. Content updates retain existing viewer sessions unless the password changes.
 
-For a deploy that already uses [persistence](#persistence), `--replace` keeps saved data and ignores new embedded defaults. Adding, removing, or changing collection/singleton declarations, or removing the config, requires `--replace --reset-data`; otherwise the live deploy stays unchanged. Declaration order and record fields do not count as contract changes. The reset flag also works when declarations are unchanged.
+For a deploy that already uses [dynamic data](#dynamic-data), `--replace` keeps saved data and ignores new embedded defaults. Adding, removing, or changing collection/singleton declarations, or removing the config, requires `--replace --reset-data`; otherwise the live deploy stays unchanged. Declaration order and record fields do not count as contract changes. The reset flag also works when declarations are unchanged.
+
+When a replacement publishes over saved data, the server keeps the previous data as a backup in `.data.json.backups/` inside the deploy's folder. Backups are never served and are deleted when the deploy expires. There is no restore command: to recover, replace the deploy's `.data.json` with a backup on the server.
 
 ### burrow readme
 
 Prints this guide. Working with an agent? Tell it to run `burrow readme` and it has everything it needs.
+
+Each server also serves the guide for its own version at `/_burrow/readme`. Every response links there with a `Link: </_burrow/readme>; rel="help"` header, so an agent with only a page URL can find it.
 
 ## Markdown
 
@@ -145,7 +153,7 @@ Scripts that do not request `text/html` receive the original Markdown. The viewe
 
 Markdown previews sanitize embedded HTML and leave the uploaded file unchanged.
 
-## Persistence
+## Dynamic data
 
 Add a `burrow-config` JSON block to one root HTML file and load the client from your Burrow instance. Collections hold lists of JSON records; singletons hold one object. This example saves a task's status:
 
@@ -177,36 +185,87 @@ Add a `burrow-config` JSON block to one root HTML file and load the client from 
 </script>
 ```
 
-Replace the example host with your instance's URL. Locally, edits use an in-memory copy and reload restores the embedded data; the client URL must still be reachable. When deployed, the same calls use saved server data, initialized from the HTML during deployment. API failures reject without falling back to local data.
+Replace the example host with your instance's URL.
 
-The config accepts `collections`, `singletons`, and `data`, all optional. For example, `"singletons": ["settings"]` declares an object that can start with `"settings": {"sort": "manual"}` in `data`. Omitted collections start as `[]`, singletons as `{}`. Records have no field schema.
+### Config
 
-Resource names must be unique, start with a letter or digit, and contain only letters, digits, `_`, or `-` (up to 64 characters). Collection IDs are generated when omitted. Supplied IDs must be unique, trimmed strings of 1–128 characters without slashes, backslashes, or control characters; `.` and `..` are invalid IDs. Updates cannot change or delete an ID.
+The config is inline JSON in `<script id="burrow-config" type="application/json">`. It accepts `collections`, `singletons`, and `data`, all optional. `data` holds each resource's embedded data, the values it starts with. Omitted collections start as `[]`, singletons as `{}`. For example, `"singletons": ["settings"]` declares an object that can start with `"settings": {"sort": "manual"}` in `data`. Records have no field schema.
 
-Updates merge supplied top-level fields. Omitted fields stay unchanged; nested values are replaced whole. `null` is data, `undefined` is omitted, and `burrow.DELETE` removes a field:
+Resource names must be unique, start with a letter or digit, and contain only letters, digits, `_`, or `-` (up to 64 characters). Records without an `id` get a random UUID. Supplied IDs must be unique, trimmed strings of 1–128 characters without slashes, backslashes, or control characters; `.` and `..` are invalid IDs. In local mode, generated IDs change on every load.
+
+Only one `.html` file at the top level of the upload may declare the config. Other hosted pages in the same deploy can use the client without a config of their own. Without a config there is no data store. Unknown config keys, undeclared resources in `data`, and `__proto__` keys are rejected. Changing declarations on an existing deploy follows the [replacement rules](#burrow-deploy).
+
+### Local and hosted
+
+`burrow.mode` is `'hosted'` when the Burrow instance that served `client.js` also serves the page under `/{project}/{slug}/`. Everything else is `'local'`, including `file://` pages and local dev servers. Local mode needs an absolute client URL.
+
+Local mode reads the page's config on first use and keeps the data in memory. Edits last until reload, which restores the embedded data. The client still loads from your instance, so it must be reachable.
+
+Hosted mode uses the deploy's saved data, which the server initialized from the embedded data at deploy time. The client ignores the page's config. Every call is a request, with no client cache. Failed requests reject without falling back to local data.
+
+In hosted mode, the client also adds a visually hidden note for agents at the start of the page body. It points to the data API, says `fetch()` works from the page, and links to this guide.
+
+### Client calls
+
+Reads and writes return promises. Reads resolve to copies. Collections keep insertion order, and no call moves a record.
+
+| Call | Behavior |
+| --- | --- |
+| `burrow.collection(name)` | `list()`, `get(id)`, `create(record)`, `update(id, patch)`, `delete(id)`. `get` resolves to `null` for a missing record. `create` and `update` resolve to the saved record; `delete` resolves with no value. `update` and `delete` reject a missing record; `create` rejects an existing ID. |
+| `burrow.singleton(name)` | `get()`, `update(patch)`. `update` resolves to the saved object. |
+| `burrow.snapshot()` | Resolves to every resource keyed by name. |
+| `burrow.mount(render)` | Waits for the DOM, calls `render(snapshot)`, then calls it again after every successful write or `refresh()`. Resolves to an unmount function. |
+| `burrow.refresh()` | Loads a snapshot, calls mounted renderers, and resolves to the snapshot. |
+| `burrow.mode` | `'local'` or `'hosted'`. |
+| `burrow.DELETE` | Patch value that removes a field. |
+
+### Saving and rendering
+
+Updates merge supplied top-level fields. Omitted fields stay unchanged; nested values are replaced whole. `null` is data, `undefined` is omitted, and `burrow.DELETE` removes a field. Updates cannot change or delete an ID.
 
 ```js
 await burrow.collection('tasks').update('review', { done: true, note: burrow.DELETE })
 ```
 
-Reads and writes return promises. Reads return copies; collection lists use insertion order. `create` and `update` return the saved object, while `delete` returns no value.
+The server applies writes one at a time, in arrival order. When two viewers change the same field, the last write wins; changes to different fields both stay. Writes sent at the same time can arrive in either order.
 
-| Call | Behavior |
-| --- | --- |
-| `burrow.collection(name)` | `list()`, `get(id)`, `create(record)`, `update(id, patch)`, `delete(id)`. `get` returns `null` for a missing record. |
-| `burrow.singleton(name)` | `get()`, `update(patch)`. |
-| `burrow.snapshot()` | Returns all resource values keyed by name. |
-| `burrow.mount(render)` | Waits for the DOM, calls `render(snapshot)` on load and after successful writes. Resolves to an unmount function. |
-| `burrow.refresh()` | Fetches a snapshot, calls mounted renderers, and returns the snapshot. |
-| `burrow.mode` | `'local'` or `'hosted'`. |
+After a successful write, the client loads a new snapshot and calls every mounted renderer with it. The write resolves after those renders finish. Locally, the write and its renders complete before the browser paints. Without mounted renderers, a write skips the snapshot. A refresh or render failure after a successful write is reported separately, and the write still resolves. Failed writes reject without calling renderers.
 
-The page supplies its rendering code. Failed mutations reject without triggering a render. A render failure after a successful write is reported separately. Other viewers see changes on reload or `refresh()`; there is no live synchronization.
+There is no live sync. Other viewers see changes when they reload or load a new snapshot.
 
-Data belongs to the deploy, survives restarts, follows the [replacement rules](#burrow-deploy), and expires with its files. Its viewing password also protects the data API. Without a password, anyone with the URL can read and change data, including through scripts outside the browser. Deploys share one origin, so another page on that origin can use an already-authorized browser session.
+Rejections carry a `status` and a `code`. Invalid input rejects with status 400. A network failure rejects with the browser's own error.
 
-Only one root HTML file may declare the config. Other hosted pages in the same deploy can use the client without a config of their own. Without a config there is no data store. The root folder name `_burrow` is reserved, even on static deploys.
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `AUTH_REQUIRED` | 401 | No valid sign-in or password was sent. In a browser, reloading shows the password page. |
+| `RECORD_NOT_FOUND` | 404 | The record does not exist, for example after another viewer deleted it. |
+| `COLLECTION_NOT_FOUND`, `SINGLETON_NOT_FOUND` | 404 | The config does not declare that name. |
+| `DEPLOY_NOT_FOUND` | 404 | The deploy expired or was removed. |
+| `DUPLICATE_ID` | 409 | `create` used an existing ID. |
+| `BODY_TOO_LARGE` | 413 | The write request exceeds 256 KiB. |
+| `STORE_TOO_LARGE` | 413 | The write would push saved data past 5 MiB. |
 
-JSON requests are limited to 256 KiB, saved data to 5 MiB per deploy, and nesting to 100 levels per record, singleton, or patch. Unknown config keys, undeclared resources in `data`, and `__proto__` keys are rejected.
+### Access and limits
+
+Data belongs to the deploy, survives restarts, follows the [replacement rules](#burrow-deploy), and expires with its files. The deploy's password also protects its data. Without a password, anyone with the URL can read and change data, including through scripts outside the browser. Deploys share one origin, so another page on that origin can use an already-authorized browser session.
+
+Scripts can call the same endpoints as the client. `{base}` is `/{project}/{slug}/_burrow/data`. Send write bodies as JSON with `Content-Type: application/json`. Responses are JSON; errors return `error` and `code` with the status above.
+
+| Path                             | Methods                                        |
+| -------------------------------- | ---------------------------------------------- |
+| `{base}`                         | `GET` snapshot.                                |
+| `{base}/collections/{name}`      | `GET` list, `POST` create.                     |
+| `{base}/collections/{name}/{id}` | `GET` record, `PATCH` update, `DELETE` delete. |
+| `{base}/singletons/{name}`       | `GET` object, `PATCH` update.                  |
+
+For a protected deploy, send the password with [Basic auth](#burrow-deploy):
+
+```sh
+curl -u :launch-demo https://static.example.com/burrow/launch/_burrow/data
+curl -u :launch-demo -X PATCH -H 'Content-Type: application/json' -d '{"done":true}' https://static.example.com/burrow/launch/_burrow/data/collections/tasks/review
+```
+
+Limits apply when hosted: 256 KiB per write request, and 5 MiB of saved data per deploy, checked at deploy and on every write. Records, singletons, and patches nest up to 100 levels in both modes. The root folder name `_burrow` is reserved, even on static deploys.
 
 ## Server
 
