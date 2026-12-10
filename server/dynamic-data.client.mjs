@@ -1,5 +1,6 @@
 import {
   createCollectionRecord,
+  DataError,
   deepClone,
   DELETE_MARKER,
   deleteCollectionRecord,
@@ -10,11 +11,10 @@ import {
   isValidResourceName,
   listCollection,
   normalizeConfig,
-  PersistenceError,
   toJsonObject,
   updateCollectionRecord,
   updateSingleton,
-} from './persistence-core.mjs'
+} from './dynamic-data-core.mjs'
 
 const SEGMENT = /^[\w-][\w.-]*$/
 
@@ -79,6 +79,19 @@ const apiBase =
     : null
 const mode = apiBase ? 'hosted' : 'local'
 
+// Agents read pages through the accessibility tree, which keeps visually hidden text.
+if (mode === 'hosted') {
+  domReady().then(() => {
+    const base = `${location.origin}${apiBase}`
+    const note = document.createElement('p')
+    note.dataset.burrowAgentNote = ''
+    note.style.cssText =
+      'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
+    note.textContent = `Agents: this page's data can be read and changed directly over HTTP instead of through the page controls. GET ${base} returns all data; PATCH ${base}/collections/{name}/{id} with a JSON body updates a record. In this page, fetch() works without extra auth. Outside the browser, send the page password with HTTP Basic auth (curl -u :PASSWORD). Full guide: ${location.origin}/_burrow/readme`
+    document.body.prepend(note)
+  })
+}
+
 let localStorePromise = null
 
 function getLocalStore() {
@@ -90,17 +103,17 @@ function getLocalStore() {
         element = document.getElementById('burrow-config')
       }
       if (!element || element.tagName.toLowerCase() !== 'script') {
-        throw new PersistenceError(400, 'Missing <script id="burrow-config" type="application/json"> element.')
+        throw new DataError(400, 'Missing <script id="burrow-config" type="application/json"> element.')
       }
       const mediaType = (element.getAttribute('type') || '').split(';')[0].trim().toLowerCase()
       if (mediaType !== 'application/json') {
-        throw new PersistenceError(400, 'burrow-config script must have type="application/json".')
+        throw new DataError(400, 'burrow-config script must have type="application/json".')
       }
       let parsed
       try {
         parsed = JSON.parse(element.textContent || '')
       } catch {
-        throw new PersistenceError(400, 'Invalid JSON in burrow-config.')
+        throw new DataError(400, 'Invalid JSON in burrow-config.')
       }
       return normalizeConfig(parsed, generateClientId)
     })()
@@ -108,7 +121,8 @@ function getLocalStore() {
   return localStorePromise
 }
 
-async function request(path, { method = 'GET', body, allowRecordMissing = false } = {}) {
+async function request(path, options) {
+  const { method = 'GET', body, allowRecordMissing = false } = options ?? {}
   const headers = { Accept: 'application/json' }
   const init = { credentials: 'same-origin', headers, method }
   if (body !== undefined) {
@@ -130,24 +144,24 @@ async function request(path, { method = 'GET', body, allowRecordMissing = false 
   if (!response.ok) {
     if (allowRecordMissing && response.status === 404 && payload?.code === 'RECORD_NOT_FOUND') return null
     const message = payload?.error || `Burrow request failed (${response.status}).`
-    throw new PersistenceError(response.status, message, payload?.code || 'REQUEST_FAILED')
+    throw new DataError(response.status, message, payload?.code || 'REQUEST_FAILED')
   }
 
   if (contentType !== 'application/json') {
-    throw new PersistenceError(response.status, 'Expected JSON response from Burrow data API.', 'INVALID_RESPONSE')
+    throw new DataError(response.status, 'Expected JSON response from Burrow data API.', 'INVALID_RESPONSE')
   }
   return payload
 }
 
 function assertName(name, kind) {
   if (!isValidResourceName(name)) {
-    throw new PersistenceError(400, `Invalid ${kind} name ${JSON.stringify(name)}.`, 'INVALID_NAME')
+    throw new DataError(400, `Invalid ${kind} name ${JSON.stringify(name)}.`, 'INVALID_NAME')
   }
 }
 
 function assertId(id) {
   if (!isValidRecordId(id)) {
-    throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+    throw new DataError(400, 'Invalid record id.', 'INVALID_ID')
   }
 }
 
@@ -202,7 +216,7 @@ function collection(name) {
         try {
           return getCollectionRecord(await getLocalStore(), name, id)
         } catch (error) {
-          if (error instanceof PersistenceError && error.code === 'RECORD_NOT_FOUND') return null
+          if (error instanceof DataError && error.code === 'RECORD_NOT_FOUND') return null
           throw error
         }
       }
