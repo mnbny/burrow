@@ -66,7 +66,7 @@ export default defineCommand({
       type: 'boolean',
     },
     'reset-data': {
-      description: 'Discard persisted data on --replace and reinitialize from the uploaded HTML',
+      description: 'Discard saved data on --replace and reinitialize from the uploaded HTML',
       type: 'boolean',
     },
     password: { description: 'Password required to view this deploy', type: 'string' },
