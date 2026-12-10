@@ -8,19 +8,23 @@ const RESOURCE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const FORBIDDEN_KEYS = new Set(['__proto__'])
 const ALLOWED_CONFIG_KEYS = new Set(['collections', 'singletons', 'data'])
 
-export class PersistenceError extends Error {
+export class DataError extends Error {
   constructor(status, message, code = 'BAD_REQUEST') {
     super(message)
+    // Pages can read this name and the PERSISTENCE_NOT_ENABLED code, so both keep the feature's former name.
     this.name = 'PersistenceError'
     this.status = status
     this.code = code
   }
 }
 
-const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
-export const isValidResourceName = name =>
-  typeof name === 'string' && RESOURCE_NAME.test(name) && !FORBIDDEN_KEYS.has(name)
+export function isValidResourceName(name) {
+  return typeof name === 'string' && RESOURCE_NAME.test(name) && !FORBIDDEN_KEYS.has(name)
+}
 
 export function isValidRecordId(id) {
   if (typeof id !== 'string' || id.length < 1 || id.length > 128 || id !== id.trim() || id === '.' || id === '..') {
@@ -33,11 +37,14 @@ export function isValidRecordId(id) {
   return true
 }
 
-const isDeleteMarker = value =>
-  isPlainObject(value) &&
-  Object.keys(value).length === 1 &&
-  Object.hasOwn(value, '$burrow') &&
-  value.$burrow === 'delete'
+function isDeleteMarker(value) {
+  return (
+    isPlainObject(value) &&
+    Object.keys(value).length === 1 &&
+    Object.hasOwn(value, '$burrow') &&
+    value.$burrow === 'delete'
+  )
+}
 
 export function deepClone(value) {
   return JSON.parse(JSON.stringify(value))
@@ -46,20 +53,20 @@ export function deepClone(value) {
 function assertSafeJson(value, label = 'value', depth = 0) {
   if (value === null || typeof value !== 'object') return
   if (depth > MAX_JSON_DEPTH) {
-    throw new PersistenceError(400, `JSON nesting in ${label} exceeds maximum depth of ${MAX_JSON_DEPTH}.`, 'TOO_DEEP')
+    throw new DataError(400, `JSON nesting in ${label} exceeds maximum depth of ${MAX_JSON_DEPTH}.`, 'TOO_DEEP')
   }
   if (Array.isArray(value)) {
     for (const item of value) assertSafeJson(item, label, depth + 1)
     return
   }
   for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) throw new PersistenceError(400, `Forbidden key "${key}" in ${label}.`, 'FORBIDDEN_KEY')
+    if (FORBIDDEN_KEYS.has(key)) throw new DataError(400, `Forbidden key "${key}" in ${label}.`, 'FORBIDDEN_KEY')
     assertSafeJson(value[key], label, depth + 1)
   }
 }
 
 export function toJsonObject(value, label) {
-  if (!isPlainObject(value)) throw new PersistenceError(400, `${label} must be a JSON object.`, 'INVALID_OBJECT')
+  if (!isPlainObject(value)) throw new DataError(400, `${label} must be a JSON object.`, 'INVALID_OBJECT')
   assertSafeJson(value, label)
   let cloned
   // Round-trip through JSON so local mode matches wire semantics (omitting undefined,
@@ -67,41 +74,38 @@ export function toJsonObject(value, label) {
   try {
     cloned = JSON.parse(JSON.stringify(value))
   } catch {
-    throw new PersistenceError(400, `${label} must be JSON-serializable.`, 'INVALID_JSON')
+    throw new DataError(400, `${label} must be JSON-serializable.`, 'INVALID_JSON')
   }
-  if (!isPlainObject(cloned)) throw new PersistenceError(400, `${label} must be a JSON object.`, 'INVALID_OBJECT')
+  if (!isPlainObject(cloned)) throw new DataError(400, `${label} must be a JSON object.`, 'INVALID_OBJECT')
   assertSafeJson(cloned, label)
   return cloned
 }
 
 function normalizeNames(raw, kind) {
   if (raw === undefined) return []
-  if (!Array.isArray(raw)) throw new PersistenceError(400, `burrow-config "${kind}" must be an array of names.`)
+  if (!Array.isArray(raw)) throw new DataError(400, `burrow-config "${kind}" must be an array of names.`)
   const seen = new Set()
   for (const name of raw) {
     if (!isValidResourceName(name)) {
-      throw new PersistenceError(
+      throw new DataError(
         400,
         `Invalid ${kind.slice(0, -1)} name ${JSON.stringify(name)}. Use letters, digits, "_" or "-", starting with a letter or digit.`,
       )
     }
-    if (seen.has(name)) throw new PersistenceError(400, `Duplicate ${kind.slice(0, -1)} name "${name}".`)
+    if (seen.has(name)) throw new DataError(400, `Duplicate ${kind.slice(0, -1)} name "${name}".`)
     seen.add(name)
   }
   return [...seen].sort()
 }
 
 export function normalizeConfig(raw, generateId) {
-  if (!isPlainObject(raw)) throw new PersistenceError(400, 'burrow-config must be a JSON object.')
+  if (!isPlainObject(raw)) throw new DataError(400, 'burrow-config must be a JSON object.')
   for (const key of Object.keys(raw)) {
     if (FORBIDDEN_KEYS.has(key)) {
-      throw new PersistenceError(400, `Forbidden key "${key}" in burrow-config.`, 'FORBIDDEN_KEY')
+      throw new DataError(400, `Forbidden key "${key}" in burrow-config.`, 'FORBIDDEN_KEY')
     }
     if (!ALLOWED_CONFIG_KEYS.has(key)) {
-      throw new PersistenceError(
-        400,
-        `Unknown burrow-config key "${key}". Allowed keys: collections, singletons, data.`,
-      )
+      throw new DataError(400, `Unknown burrow-config key "${key}". Allowed keys: collections, singletons, data.`)
     }
   }
 
@@ -110,19 +114,19 @@ export function normalizeConfig(raw, generateId) {
   const collectionSet = new Set(collections)
   for (const name of singletons) {
     if (collectionSet.has(name)) {
-      throw new PersistenceError(400, `Resource "${name}" cannot be declared as both a collection and a singleton.`)
+      throw new DataError(400, `Resource "${name}" cannot be declared as both a collection and a singleton.`)
     }
   }
 
   const rawData = raw.data === undefined ? {} : raw.data
-  if (!isPlainObject(rawData)) throw new PersistenceError(400, 'burrow-config "data" must be a JSON object.')
+  if (!isPlainObject(rawData)) throw new DataError(400, 'burrow-config "data" must be a JSON object.')
   const singletonSet = new Set(singletons)
   for (const key of Object.keys(rawData)) {
     if (FORBIDDEN_KEYS.has(key)) {
-      throw new PersistenceError(400, `Forbidden key "${key}" in burrow-config data.`, 'FORBIDDEN_KEY')
+      throw new DataError(400, `Forbidden key "${key}" in burrow-config data.`, 'FORBIDDEN_KEY')
     }
     if (!collectionSet.has(key) && !singletonSet.has(key)) {
-      throw new PersistenceError(400, `Undeclared resource "${key}" in burrow-config data.`)
+      throw new DataError(400, `Undeclared resource "${key}" in burrow-config data.`)
     }
   }
 
@@ -130,7 +134,7 @@ export function normalizeConfig(raw, generateId) {
   for (const name of collections) {
     const entries = Object.hasOwn(rawData, name) && rawData[name] !== undefined ? rawData[name] : []
     if (!Array.isArray(entries)) {
-      throw new PersistenceError(400, `Initial data for collection "${name}" must be an array.`)
+      throw new DataError(400, `Initial data for collection "${name}" must be an array.`)
     }
     const ids = new Set()
     const normalized = []
@@ -143,10 +147,10 @@ export function normalizeConfig(raw, generateId) {
         } while (ids.has(id))
       } else {
         if (!isValidRecordId(record.id)) {
-          throw new PersistenceError(400, `Invalid record id in collection "${name}".`, 'INVALID_ID')
+          throw new DataError(400, `Invalid record id in collection "${name}".`, 'INVALID_ID')
         }
         if (ids.has(record.id)) {
-          throw new PersistenceError(400, `Duplicate record id "${record.id}" in collection "${name}".`, 'DUPLICATE_ID')
+          throw new DataError(400, `Duplicate record id "${record.id}" in collection "${name}".`, 'DUPLICATE_ID')
         }
         id = record.id
       }
@@ -194,7 +198,7 @@ export function validateStoredStore(raw) {
     }
     return { ...raw, collections, singletons }
   } catch {
-    throw new PersistenceError(500, 'Data store is corrupt.', 'STORE_CORRUPT')
+    throw new DataError(500, 'Data store is corrupt.', 'STORE_CORRUPT')
   }
 }
 
@@ -209,14 +213,14 @@ export function contractsEqual(a, b) {
 
 function getCollectionArray(store, name) {
   if (!isValidResourceName(name) || !store.collections.includes(name)) {
-    throw new PersistenceError(404, `Unknown collection "${name}".`, 'COLLECTION_NOT_FOUND')
+    throw new DataError(404, `Unknown collection "${name}".`, 'COLLECTION_NOT_FOUND')
   }
   return store.data[name]
 }
 
 function getSingletonObject(store, name) {
   if (!isValidResourceName(name) || !store.singletons.includes(name)) {
-    throw new PersistenceError(404, `Unknown singleton "${name}".`, 'SINGLETON_NOT_FOUND')
+    throw new DataError(404, `Unknown singleton "${name}".`, 'SINGLETON_NOT_FOUND')
   }
   return store.data[name]
 }
@@ -231,9 +235,9 @@ export function listCollection(store, name) {
 
 export function getCollectionRecord(store, name, id) {
   const list = getCollectionArray(store, name)
-  if (!isValidRecordId(id)) throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+  if (!isValidRecordId(id)) throw new DataError(400, 'Invalid record id.', 'INVALID_ID')
   const record = list.find(item => item.id === id)
-  if (!record) throw new PersistenceError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
+  if (!record) throw new DataError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
   return deepClone(record)
 }
 
@@ -247,9 +251,9 @@ export function createCollectionRecord(store, name, input, generateId) {
       id = generateId()
     } while (existingIds.has(id))
   } else {
-    if (!isValidRecordId(record.id)) throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+    if (!isValidRecordId(record.id)) throw new DataError(400, 'Invalid record id.', 'INVALID_ID')
     if (existingIds.has(record.id)) {
-      throw new PersistenceError(409, `Record "${record.id}" already exists in "${name}".`, 'DUPLICATE_ID')
+      throw new DataError(409, `Record "${record.id}" already exists in "${name}".`, 'DUPLICATE_ID')
     }
     id = record.id
   }
@@ -270,12 +274,12 @@ function applyShallowPatch(target, patch) {
 
 export function updateCollectionRecord(store, name, id, input) {
   const list = getCollectionArray(store, name)
-  if (!isValidRecordId(id)) throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+  if (!isValidRecordId(id)) throw new DataError(400, 'Invalid record id.', 'INVALID_ID')
   const index = list.findIndex(item => item.id === id)
-  if (index === -1) throw new PersistenceError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
+  if (index === -1) throw new DataError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
   const patch = toJsonObject(input, 'patch')
   if (Object.hasOwn(patch, 'id') && patch.id !== id) {
-    throw new PersistenceError(400, 'Cannot change or delete record id.', 'IMMUTABLE_ID')
+    throw new DataError(400, 'Cannot change or delete record id.', 'IMMUTABLE_ID')
   }
   const updated = applyShallowPatch(list[index], patch)
   updated.id = id
@@ -285,9 +289,9 @@ export function updateCollectionRecord(store, name, id, input) {
 
 export function deleteCollectionRecord(store, name, id) {
   const list = getCollectionArray(store, name)
-  if (!isValidRecordId(id)) throw new PersistenceError(400, 'Invalid record id.', 'INVALID_ID')
+  if (!isValidRecordId(id)) throw new DataError(400, 'Invalid record id.', 'INVALID_ID')
   const index = list.findIndex(item => item.id === id)
-  if (index === -1) throw new PersistenceError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
+  if (index === -1) throw new DataError(404, `Record "${id}" not found in "${name}".`, 'RECORD_NOT_FOUND')
   list.splice(index, 1)
   return { deleted: true, id }
 }

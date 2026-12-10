@@ -7,14 +7,21 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { lt, valid } from 'semver'
 
+import readme from '../README.md'
 import fontLicenses from './components/font-licenses.txt'
 import { footer } from './components/footer.mjs'
 import loginScript from './components/login.client.mjs'
 import loginError from './components/login-error.html'
 import { markdownPage } from './components/markdown.mjs'
 import styles from './components/page.css'
-import { handleDataRequest, isScopedBurrowPath, prepareDeployStore, serveSdk } from './persistence.mjs'
-import { PersistenceError } from './persistence-core.mjs'
+import {
+  handleDataRequest,
+  isScopedBurrowPath,
+  prepareDeployStore,
+  preserveDataBackups,
+  serveSdk,
+} from './dynamic-data.mjs'
+import { DataError } from './dynamic-data-core.mjs'
 
 const ROOT = process.env.DATA_DIR || '/data'
 const PORT = process.env.PORT || 8080
@@ -78,11 +85,40 @@ const sessionToken = (slugKey, password) =>
 const safeEqual = (a, b) =>
   timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 
+const README_ETAG = `"${createHash('sha256').update(readme).digest('base64url')}"`
+
+function serveReadme(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return end(res, 405, 'method not allowed')
+  const headers = {
+    'Cache-Control': 'public, max-age=0, must-revalidate',
+    'Content-Type': 'text/plain; charset=utf-8',
+    ETag: README_ETAG,
+  }
+  if (req.headers['if-none-match'] === README_ETAG) {
+    res.writeHead(304, headers)
+    return res.end()
+  }
+  res.writeHead(200, headers)
+  res.end(req.method === 'HEAD' ? undefined : readme)
+}
+
 const hasSession = (req, slugKey, password) => {
   const token = sessionToken(slugKey, password)
   return (req.headers.cookie || '')
     .split(/;\s*/)
     .some(c => c.startsWith(`${COOKIE}=`) && safeEqual(c.slice(COOKIE.length + 1), token))
+}
+
+function hasBasicAuth(req, password) {
+  const match = /^basic\s+([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || '')
+  if (!match || match[1].length % 4 !== 0) return false
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8')
+  const colon = decoded.indexOf(':')
+  return colon !== -1 && safeEqual(decoded.slice(colon + 1), password)
+}
+
+function isAuthorized(req, slugKey, password) {
+  return hasSession(req, slugKey, password) || hasBasicAuth(req, password)
 }
 
 const LOGIN_PAGE = `<!doctype html>
@@ -92,6 +128,7 @@ const LOGIN_PAGE = `<!doctype html>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
+    <link rel="help" href="/_burrow/readme" />
     <title>Sign in · Burrow</title>
     <style>${styles}</style>
   </head>
@@ -243,21 +280,27 @@ function deploy(req, res, urlPath) {
       fs.mkdirSync(path.join(ROOT, project), { recursive: true })
       let slug = preferred
       if (previous) {
-        const backup = path.join(ROOT, '.staging', randomUUID())
+        const previousDir = path.join(ROOT, '.staging', randomUUID())
         // Synchronous renames cannot interleave with reads or another publish
         // in this server. Keep the old directory until the new one is in place.
-        fs.renameSync(destination, backup)
+        fs.renameSync(destination, previousDir)
         try {
           fs.renameSync(staging, destination)
         } catch (error) {
-          fs.renameSync(backup, destination)
+          fs.renameSync(previousDir, destination)
           throw error
         }
         try {
-          fs.rmSync(backup, { recursive: true, force: true })
+          preserveDataBackups(previousDir, destination, { now, resetData })
+          try {
+            fs.rmSync(previousDir, { recursive: true, force: true })
+          } catch (error) {
+            // Publishing succeeded; the staging sweep can retry this cleanup.
+            console.error('replacement cleanup failed:', error)
+          }
         } catch (error) {
-          // Publishing succeeded; the staging sweep can retry this cleanup.
-          console.error('replacement cleanup failed:', error)
+          // Publishing already succeeded. Leave previousDir for manual recovery until the staging sweep removes it a day later.
+          console.error('data backup failed:', error)
         }
       } else {
         try {
@@ -272,7 +315,7 @@ function deploy(req, res, urlPath) {
       }
       end(res, 200, `/${project}/${slug}/`)
     } catch (error) {
-      if (error instanceof PersistenceError) return fail(error.status, error.message)
+      if (error instanceof DataError) return fail(error.status, error.message)
       fail(500, 'deploy failed')
     }
   })
@@ -302,10 +345,10 @@ function serve(req, res, urlPath, search) {
       // The sweep can remove the slug mid-request.
       return end(res, 404, 'not found')
     }
-    if (expected && !hasSession(req, `${parts[0]}/${parts[1]}`, expected)) {
+    if (expected && !isAuthorized(req, `${parts[0]}/${parts[1]}`, expected)) {
       // A navigation gets the sign-in page; an asset or script gets a bare 401.
       if (req.method === 'GET' && (req.headers.accept || '').includes('text/html')) return loginPage(res, false)
-      return end(res, 401, 'auth required')
+      return end(res, 401, 'auth required; send the password with Basic auth, see /_burrow/readme')
     }
   }
 
@@ -486,14 +529,16 @@ http
   .createServer((req, res) => {
     try {
       res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Link', '</_burrow/readme>; rel="help"')
       const urlPath = req.url.split('?')[0]
       const search = new URLSearchParams(req.url.slice(urlPath.length))
       if (req.method === 'PUT' && urlPath.startsWith('/_deploy/')) return deploy(req, res, urlPath)
       if (urlPath === '/_burrow/client.js') return serveSdk(req, res)
+      if (urlPath === '/_burrow/readme') return serveReadme(req, res)
       if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) return end(res, 404, 'not found')
       if (isScopedBurrowPath(urlPath)) {
         return handleDataRequest(req, res, urlPath, {
-          hasSession,
+          isAuthorized,
           readMeta,
           root: ROOT,
           segmentRe: SEGMENT,

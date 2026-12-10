@@ -29,7 +29,7 @@ async function main() {
       bundle: true,
       entryPoints: [join(repoRoot, entry)],
       format: 'esm',
-      loader: { '.html': 'text', '.txt': 'text' },
+      loader: { '.html': 'text', '.md': 'text', '.txt': 'text' },
       platform: 'node',
       plugins: [
         {
