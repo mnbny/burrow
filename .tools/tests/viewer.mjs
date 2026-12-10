@@ -58,6 +58,7 @@ try {
     return image?.complete && image.naturalWidth === 320
   })
   await page.evaluate(() => document.fonts.ready)
+  assert.equal(await page.locator('head link[rel="help"]').getAttribute('href'), '/_burrow/readme')
   await checkFooter(page)
   const historyLength = await page.evaluate(() => history.length)
   await page.getByRole('link', { name: 'Preview', exact: true }).click({ clickCount: 3 })

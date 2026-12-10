@@ -61,6 +61,9 @@ const status = async (url, cookie) => {
   await response.body?.cancel()
   return response.status
 }
+function basic(creds) {
+  return { authorization: `Basic ${Buffer.from(creds).toString('base64')}` }
+}
 
 const temp = await mkdtemp(path.join(tmpdir(), 'burrow-replace-'))
 try {
@@ -103,6 +106,11 @@ try {
   assert.equal(await contents(`${root}report.md`, cookie), '# Second version\n')
   assert.equal(await status(`${root}old.txt`, cookie), 404)
   assert.equal(await contents(`${root}new.txt`, cookie), 'new asset')
+  const legacyBasic = await fetch(`${root}report.md`, { headers: basic(':secret') })
+  assert.equal(legacyBasic.status, 200)
+  assert.equal(legacyBasic.headers.get('set-cookie'), null)
+  assert.equal(legacyBasic.headers.get('www-authenticate'), null)
+  assert.equal(await legacyBasic.text(), '# Second version\n')
   const after = await metadata('notes')
   assert.equal(after.auth, 'alice:secret')
   assert.equal(after.expiresAt, before.expiresAt, 'Omitting --expires preserves the original expiration date')
@@ -125,6 +133,10 @@ try {
 
   await cli(first, [...args, '--password', 'new:secret', '--expires', '0'])
   assert.equal(await status(`${root}report.md`, cookie), 401)
+  assert.equal((await fetch(`${root}report.md`, { headers: basic(':secret') })).status, 401)
+  const colonBasic = await fetch(`${root}report.md`, { headers: basic(':new:secret') })
+  assert.equal(colonBasic.status, 200)
+  assert.equal(await colonBasic.text(), '# First version\n')
   assert.equal((await login('secret')).status, 401)
   assert.equal((await login('bob:new:secret')).status, 401)
   const newSignIn = await login('new:secret')
@@ -139,6 +151,8 @@ try {
   assert.equal(lifetime(overridden), 2 * day)
   await cli(second, [...args, '--password', 'secret'])
   assert.equal((await metadata('notes')).expiresAt, overridden.expiresAt)
+  assert.equal((await fetch(`${root}report.md`, { headers: basic(':new:secret') })).status, 401)
+  assert.equal((await fetch(`${root}report.md`, { headers: basic(':secret') })).status, 200)
   console.log(
     'ok: explicit settings override, permanent lifetime survives, and changed credentials revoke old sessions',
   )

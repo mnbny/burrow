@@ -53,6 +53,24 @@ jar=$(mktemp)
 check "protected page needs auth" 401 "$(code "$HOST/reports/smoke/")"
 check "navigation gets the password page" 'This page is protected.' "$(curl -s -H 'Accept: text/html' "$HOST/reports/smoke/" | grep -o 'This page is protected.' | head -1)"
 check "asset request gets a bare 401" 401 "$(code "$HOST/reports/smoke/style.css")"
+for creds in ':secret' 'anyname:secret'; do
+  for target in "$HOST/reports/smoke/" "$HOST/reports/smoke/style.css" "$HOST/reports/smoke/report.md?raw=1" "$HOST/reports/smoke/report.md?download=1"; do
+    hdrs=$(curl -s -D - -o /dev/null -u "$creds" "$target" | tr -d '\r')
+    check "Basic auth ($creds) allows $target" 200 "$(awk 'NR==1{print $2}' <<< "$hdrs")"
+    check "Basic auth ($creds) sets no cookie on $target" '' "$(awk -F': ' 'tolower($1)=="set-cookie"{print $2}' <<< "$hdrs")"
+    check "Basic auth ($creds) sends no WWW-Authenticate on $target" '' "$(awk -F': ' 'tolower($1)=="www-authenticate"{print $2}' <<< "$hdrs")"
+  done
+  hdrs=$(curl -s -D - -o /dev/null -u "$creds" -H 'Accept: text/html' "$HOST/reports/smoke/report.md" | tr -d '\r')
+  check "Basic auth ($creds) allows Markdown viewer" 200 "$(awk 'NR==1{print $2}' <<< "$hdrs")"
+  check "Basic auth ($creds) sets no cookie on viewer" '' "$(awk -F': ' 'tolower($1)=="set-cookie"{print $2}' <<< "$hdrs")"
+  check "Basic auth ($creds) sends no WWW-Authenticate on viewer" '' "$(awk -F': ' 'tolower($1)=="www-authenticate"{print $2}' <<< "$hdrs")"
+done
+for bad_auth in "Basic $(printf ':nope' | base64 | tr -d '\n')" "Basic !!!" "Basic YWJjZA" "Basic $(printf 'secret' | base64 | tr -d '\n')"; do
+  check "bad Basic auth ($bad_auth) gets bare 401" 401 "$(code -H "Authorization: $bad_auth" "$HOST/reports/smoke/style.css")"
+  check "bad Basic auth ($bad_auth) bare 401 has hint" 'auth required; send the password with Basic auth, see /_burrow/readme' "$(curl -s -H "Authorization: $bad_auth" "$HOST/reports/smoke/style.css")"
+  check "bad Basic auth ($bad_auth) navigation gets 401" 401 "$(code -H "Authorization: $bad_auth" -H 'Accept: text/html' "$HOST/reports/smoke/")"
+  check "bad Basic auth ($bad_auth) navigation gets sign-in page" 'This page is protected.' "$(curl -s -H "Authorization: $bad_auth" -H 'Accept: text/html' "$HOST/reports/smoke/" | grep -o 'This page is protected.' | head -1)"
+done
 check "wrong password is rejected" 401 "$(curl -s -o /dev/null -w '%{http_code}' --data 'password=nope' "$HOST/reports/smoke/")"
 check "login grants a session" 303 "$(curl -s -o /dev/null -w '%{http_code}' -c "$jar" --data 'password=secret' "$HOST/reports/smoke/")"
 check "protected page serves with session" 200 "$(code -b "$jar" "$HOST/reports/smoke/")"
@@ -210,8 +228,8 @@ ready
 check "expired deploy is swept at start" 404 "$(code "$url5")"
 check "non-expiring deploy survives the sweep" 200 "$(code "$url6")"
 
-if ! node persistence.mjs "$HOST"; then
-  check "persistence checks" passed failed
+if ! node dynamic-data.mjs "$HOST"; then
+  check "dynamic data checks" passed failed
 fi
 
 HIDE_FOOTER=1 compose up -d --force-recreate --quiet-pull

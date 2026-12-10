@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -141,9 +141,10 @@ const timer = setInterval(() => {
 let restartServer
 let writeContainerFile
 let readContainerFile
+let listContainerDir
 
 if (isLocal) {
-  localDataDir = await mkdtemp(path.join(tmpdir(), 'burrow-persistence-data-'))
+  localDataDir = await mkdtemp(path.join(tmpdir(), 'burrow-dynamic-data-data-'))
   const port = await freePort()
   host = `http://127.0.0.1:${port}`
   await startLocalServer(port)
@@ -153,6 +154,14 @@ if (isLocal) {
   }
   writeContainerFile = (relPath, content) => writeFile(path.join(localDataDir, relPath), content)
   readContainerFile = relPath => readFile(path.join(localDataDir, relPath), 'utf8')
+  listContainerDir = async relPath => {
+    try {
+      return (await readdir(path.join(localDataDir, relPath))).sort()
+    } catch (error) {
+      if (error.code === 'ENOENT') return null
+      throw error
+    }
+  }
 } else {
   restartServer = async () => {
     await run('docker', ['compose', '-f', composePath, 'restart', 'app'])
@@ -185,6 +194,21 @@ if (isLocal) {
       `/data/${relPath}`,
     ])
     return stdout
+  }
+  listContainerDir = async relPath => {
+    const { stdout } = await run('docker', [
+      'compose',
+      '-f',
+      composePath,
+      'exec',
+      '-T',
+      'app',
+      'node',
+      '-e',
+      'const fs = require("node:fs"); try { console.log(JSON.stringify(fs.readdirSync(process.argv[1]).sort())) } catch (e) { if (e.code === "ENOENT") console.log("null"); else throw e }',
+      `/data/${relPath}`,
+    ])
+    return JSON.parse(stdout)
   }
 }
 
@@ -248,7 +272,7 @@ async function startInFlightReplace(slugPath, archive) {
 }
 
 const cli = async (target, args) => {
-  const { stdout } = await run(process.execPath, [cliPath, 'deploy', target, '--project', 'persistence', ...args], {
+  const { stdout } = await run(process.execPath, [cliPath, 'deploy', target, '--project', 'dynamic-data', ...args], {
     env: { ...process.env, BURROW_HOST: host, BURROW_TOKEN: token },
   })
   return stdout.trim()
@@ -358,7 +382,7 @@ const initialConfig = {
   },
 }
 
-const temp = await mkdtemp(path.join(tmpdir(), 'burrow-persistence-'))
+const temp = await mkdtemp(path.join(tmpdir(), 'burrow-dynamic-data-'))
 const browser = await chromium.launch()
 
 try {
@@ -375,8 +399,30 @@ try {
   const sdkHead = await fetch(`${host}/_burrow/client.js`, { method: 'HEAD' })
   assert.equal(sdkHead.status, 200)
   assert.equal(await sdkHead.text(), '')
-  assert.equal((await fetch(`${host}/_burrow/missing`)).status, 404)
+  const missingBurrow = await fetch(`${host}/_burrow/missing`)
+  assert.equal(missingBurrow.status, 404)
+  const helpLink = '</_burrow/readme>; rel="help"'
+  assert.equal(missingBurrow.headers.get('link'), helpLink)
   console.log('ok: public SDK serves with permissive headers and ETag validation')
+
+  const readmeBytes = await readFile(new URL('../../README.md', import.meta.url))
+  const readmeRes = await fetch(`${host}/_burrow/readme`)
+  assert.equal(readmeRes.status, 200)
+  assert.equal(readmeRes.headers.get('content-type'), 'text/plain; charset=utf-8')
+  assert.equal(readmeRes.headers.get('cache-control'), 'public, max-age=0, must-revalidate')
+  assert.equal(readmeRes.headers.get('link'), helpLink)
+  const readmeEtag = readmeRes.headers.get('etag')
+  assert(readmeEtag)
+  assert.deepEqual(Buffer.from(await readmeRes.arrayBuffer()), readmeBytes)
+  const readmeHead = await fetch(`${host}/_burrow/readme`, { method: 'HEAD' })
+  assert.equal(readmeHead.status, 200)
+  assert.equal(readmeHead.headers.get('content-type'), 'text/plain; charset=utf-8')
+  assert.equal(readmeHead.headers.get('etag'), readmeEtag)
+  assert.equal(await readmeHead.text(), '')
+  const readmeNotModified = await fetch(`${host}/_burrow/readme`, { headers: { 'if-none-match': readmeEtag } })
+  assert.equal(readmeNotModified.status, 304)
+  assert.equal((await fetch(`${host}/_burrow/readme`, { method: 'POST' })).status, 405)
+  console.log('ok: /_burrow/readme serves README.md with ETag, HEAD, 405 on POST, and Link header')
 
   const siteV1 = path.join(temp, 'site-v1')
   await mkdir(path.join(siteV1, 'sub'), { recursive: true })
@@ -425,6 +471,7 @@ try {
   await localPage.goto(pathToFileURL(path.join(siteV1, 'index.html')).href)
   await localPage.evaluate(() => window.__mountReady)
   assert.equal(await localPage.locator('#mode').textContent(), 'local')
+  assert.equal(await localPage.locator('[data-burrow-agent-note]').count(), 0)
   assert.equal(await localPage.locator('#sort').textContent(), 'manual')
   assert.equal(await localPage.locator('#tasks li').count(), 2)
   assert.match(await localPage.locator('#tasks li[data-id="task-1"]').textContent(), /<!-- keep comment -->/)
@@ -497,15 +544,30 @@ try {
 
   const alphaUrl = await cli(siteV1, ['--slug', 'alpha', '--replace'])
   const betaUrl = await cli(siteV1, ['--slug', 'beta', '--replace'])
-  assert.equal(alphaUrl, `${host}/persistence/alpha/`)
-  assert.equal(betaUrl, `${host}/persistence/beta/`)
+  assert.equal(alphaUrl, `${host}/dynamic-data/alpha/`)
+  assert.equal(betaUrl, `${host}/dynamic-data/beta/`)
+  const alphaPageRes = await fetch(alphaUrl)
+  assert.equal(alphaPageRes.status, 200)
+  assert.equal(alphaPageRes.headers.get('link'), helpLink)
+  await alphaPageRes.body?.cancel()
   assert.equal((await fetch(`${alphaUrl}.data.json`)).status, 404)
+  assert.equal(await listContainerDir('dynamic-data/alpha/.data.json.backups'), null)
+  const suffixedUrl = await cli(siteV1, ['--slug', 'alpha'])
+  const suffixedSlug = new URL(suffixedUrl).pathname.split('/').filter(Boolean)[1]
+  assert.equal(await listContainerDir('dynamic-data/alpha/.data.json.backups'), null)
+  assert.equal(await listContainerDir(`dynamic-data/${suffixedSlug}/.data.json.backups`), null)
 
   const ctx1 = await browser.newContext()
   const page1 = await ctx1.newPage()
   await page1.goto(alphaUrl)
   await page1.evaluate(() => window.__mountReady)
   assert.equal(await page1.locator('#mode').textContent(), 'hosted')
+  const agentNote = page1.locator('[data-burrow-agent-note]')
+  const agentNoteText = await agentNote.textContent()
+  assert.ok(agentNoteText.includes(`${alphaUrl}_burrow/data`))
+  assert.ok(agentNoteText.includes('fetch()'))
+  assert.ok(agentNoteText.includes('/_burrow/readme'))
+  assert.ok((await agentNote.boundingBox()).width <= 1, 'agent note stays visually hidden')
   assert.equal(await page1.locator('#tasks li').count(), 2)
   assert.match(await page1.locator('#tasks li[data-id="task-1"]').textContent(), /<!-- keep comment -->/)
 
@@ -609,13 +671,14 @@ try {
   assert.equal(await (await fetch(`${betaUrl}_burrow/data/collections/tasks/after-render-err`)).status, 200)
   await ctx1.close()
   await ctx2.close()
-  console.log('ok: hosted pages persist across reload and browsers, share slug DB, and isolate deploys')
+  console.log('ok: hosted pages keep data across reloads and browsers, share slug DB, and isolate deploys')
 
   const betaApi = `${betaUrl}_burrow/data`
   const snapRes = await fetch(betaApi)
   assert.equal(snapRes.status, 200)
   assert.equal(snapRes.headers.get('access-control-allow-origin'), null)
   assert.equal(snapRes.headers.get('cache-control'), 'no-store')
+  assert.equal(snapRes.headers.get('link'), helpLink)
 
   const createdRes = await fetch(`${betaApi}/collections/tasks`, {
     method: 'POST',
@@ -800,12 +863,67 @@ try {
   )
   console.log('ok: collection/singleton CRUD, depth/name/key rules, CSRF/size guards, and rejection safety')
 
+  function basic(creds) {
+    return { authorization: `Basic ${Buffer.from(creds).toString('base64')}` }
+  }
+  const authErrorMessage = 'Authentication required. Reload to sign in, or see /_burrow/readme.'
+  function backupNameRe(kind) {
+    return new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}\\.\\d{3}Z-${kind}-[0-9a-f]{8}\\.json$`)
+  }
+
   const secretUrl = await cli(siteV1, ['--slug', 'secret', '--replace', '--password', 'pass1'])
   const secretApi = `${secretUrl}_burrow/data`
   const unauthHtmlAccept = await fetch(secretApi, { headers: { accept: 'text/html' } })
   assert.equal(unauthHtmlAccept.status, 401)
+  assert.equal(unauthHtmlAccept.headers.get('link'), helpLink)
+  assert.equal(unauthHtmlAccept.headers.get('www-authenticate'), null)
   assert.match(unauthHtmlAccept.headers.get('content-type') || '', /application\/json/)
-  assert.equal((await unauthHtmlAccept.json()).code, 'AUTH_REQUIRED')
+  assert.deepEqual(await unauthHtmlAccept.json(), { error: authErrorMessage, code: 'AUTH_REQUIRED' })
+
+  const signInRes = await fetch(secretUrl, { headers: { accept: 'text/html' } })
+  assert.equal(signInRes.status, 401)
+  assert.equal(signInRes.headers.get('link'), helpLink)
+  assert.equal(signInRes.headers.get('www-authenticate'), null)
+  assert.match(await signInRes.text(), /<link rel="help" href="\/_burrow\/readme"/)
+
+  const bare401Res = await fetch(secretUrl)
+  assert.equal(bare401Res.status, 401)
+  assert.equal(bare401Res.headers.get('link'), helpLink)
+  assert.equal(bare401Res.headers.get('www-authenticate'), null)
+  assert.equal(await bare401Res.text(), 'auth required; send the password with Basic auth, see /_burrow/readme\n')
+
+  for (const creds of [':pass1', 'agent:pass1']) {
+    const basicGet = await fetch(secretApi, { headers: basic(creds) })
+    assert.equal(basicGet.status, 200)
+    assert.equal(basicGet.headers.get('set-cookie'), null)
+    assert.equal(basicGet.headers.get('www-authenticate'), null)
+    assert.equal((await basicGet.json()).tasks.length, 2)
+  }
+  const basicPatch = await fetch(`${secretApi}/singletons/settings`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', ...basic(':pass1') },
+    body: JSON.stringify({ sort: 'basic-ok' }),
+  })
+  assert.equal(basicPatch.status, 200)
+  assert.equal(basicPatch.headers.get('set-cookie'), null)
+  assert.equal(basicPatch.headers.get('www-authenticate'), null)
+  assert.equal((await basicPatch.json()).sort, 'basic-ok')
+  await fetch(`${secretApi}/singletons/settings`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', ...basic(':pass1') },
+    body: JSON.stringify({ sort: 'manual' }),
+  })
+  const wrongBasic = await fetch(secretApi, { headers: basic(':wrong') })
+  assert.equal(wrongBasic.status, 401)
+  assert.equal(wrongBasic.headers.get('www-authenticate'), null)
+  assert.deepEqual(await wrongBasic.json(), { error: authErrorMessage, code: 'AUTH_REQUIRED' })
+  const crossSiteBasic = await fetch(`${secretApi}/singletons/settings`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site', ...basic(':pass1') },
+    body: JSON.stringify({ sort: 'evil' }),
+  })
+  assert.equal(crossSiteBasic.status, 403)
+  assert.equal((await crossSiteBasic.json()).code, 'FORBIDDEN_ORIGIN')
   assert.equal(
     (
       await fetch(`${secretApi}/collections/tasks`, {
@@ -840,6 +958,8 @@ try {
 
   await cli(siteV1, ['--slug', 'secret', '--replace', '--password', 'pass2'])
   assert.equal((await fetch(secretApi, { headers: { cookie: aliceCookie } })).status, 401)
+  assert.equal((await fetch(secretApi, { headers: basic(':pass1') })).status, 401)
+  assert.equal((await fetch(secretApi, { headers: basic(':pass2') })).status, 200)
 
   const bobLogin = await fetch(secretUrl, {
     method: 'POST',
@@ -850,6 +970,17 @@ try {
   const bobCookie = bobLogin.headers.get('set-cookie').split(';')[0]
   const bobSnap = await (await fetch(secretApi, { headers: { cookie: bobCookie } })).json()
   assert.equal(bobSnap.tasks.length, 3)
+
+  const secretBackups = await listContainerDir('dynamic-data/secret/.data.json.backups')
+  assert.equal(secretBackups?.length, 1)
+  assert.match(secretBackups[0], backupNameRe('replace'))
+  for (const authHeaders of [{ cookie: bobCookie }, basic(':pass2')]) {
+    assert.equal((await fetch(`${secretUrl}.data.json.backups`, { headers: authHeaders })).status, 404)
+    assert.equal(
+      (await fetch(`${secretUrl}.data.json.backups/${secretBackups[0]}`, { headers: authHeaders })).status,
+      404,
+    )
+  }
 
   const slowPayload = Buffer.from(JSON.stringify({ sort: 'stale-write' }))
   const slowReq = http.request(`${secretApi}/singletons/settings`, {
@@ -944,7 +1075,14 @@ try {
     JSON.stringify({ version: 1, collections: ['tasks'], singletons: ['settings'], data: { tasks: [], settings: {} } }),
   )
   await writeFile(path.join(siteV2, '.data.json.tmp.evil'), 'hijack')
+  await mkdir(path.join(siteV2, '.data.json.backups'), { recursive: true })
+  await writeFile(path.join(siteV2, '.data.json.backups', 'planted.json'), '{"planted":true}')
+  const alphaPreReplaceRaw = await readContainerFile('dynamic-data/alpha/.data.json')
   await cli(siteV2, ['--slug', 'alpha', '--replace'])
+  const alphaBackups = await listContainerDir('dynamic-data/alpha/.data.json.backups')
+  assert.equal(alphaBackups?.length, 1)
+  assert.match(alphaBackups[0], backupNameRe('replace'))
+  assert.equal(await readContainerFile(`dynamic-data/alpha/.data.json.backups/${alphaBackups[0]}`), alphaPreReplaceRaw)
   assert.match(await (await fetch(alphaUrl)).text(), /<h1 id="version">v2<\/h1>/)
   const afterReplace = await (await fetch(`${alphaUrl}_burrow/data`)).json()
   assert.equal(afterReplace.tasks.length, 3)
@@ -956,10 +1094,13 @@ try {
 
   const staticSite = path.join(temp, 'static-site')
   await mkdir(path.join(staticSite, '.data.json'), { recursive: true })
+  await mkdir(path.join(staticSite, '.data.json.backups'), { recursive: true })
   await writeFile(path.join(staticSite, 'index.html'), '<h1>Static only</h1>\n')
   await writeFile(path.join(staticSite, '.data.json', 'nested'), 'hijack')
+  await writeFile(path.join(staticSite, '.data.json.backups', 'planted.json'), '{"planted":true}')
   const staticUrl = await cli(staticSite, ['--slug', 'static-slug', '--replace'])
   assert.equal((await fetch(`${staticUrl}_burrow/data`)).status, 404)
+  assert.equal(await listContainerDir('dynamic-data/static-slug/.data.json.backups'), null)
 
   const hugeSite = path.join(temp, 'huge-site')
   await mkdir(hugeSite)
@@ -974,12 +1115,13 @@ try {
 
   await cli(siteV1, ['--slug', 'static-slug', '--replace'])
   assert.equal((await (await fetch(`${staticUrl}_burrow/data`)).json()).tasks.length, 2)
+  assert.equal(await listContainerDir('dynamic-data/static-slug/.data.json.backups'), null)
 
   const singleFile = path.join(temp, 'report.html')
   await writeFile(singleFile, reportHtml)
   const singleUrl = await cli(singleFile, ['--slug', 'single-report', '--replace'])
-  assert.equal(singleUrl, `${host}/persistence/single-report/report.html`)
-  assert.equal((await (await fetch(`${host}/persistence/single-report/_burrow/data`)).json()).tasks.length, 2)
+  assert.equal(singleUrl, `${host}/dynamic-data/single-report/report.html`)
+  assert.equal((await (await fetch(`${host}/dynamic-data/single-report/_burrow/data`)).json()).tasks.length, 2)
 
   const multiConfig = path.join(temp, 'multi-config')
   await mkdir(multiConfig)
@@ -993,7 +1135,7 @@ try {
   await assert.rejects(cli(siteV1, ['--slug', 'alpha', '--reset-data']), err =>
     /--reset-data requires --replace/.test(err.stderr),
   )
-  const rawBadReset = await fetch(`${host}/_deploy/persistence/alpha`, {
+  const rawBadReset = await fetch(`${host}/_deploy/dynamic-data/alpha`, {
     method: 'PUT',
     headers: {
       authorization: `Bearer ${token}`,
@@ -1023,10 +1165,18 @@ try {
   )
   await assert.rejects(cli(changedContract, ['--slug', 'alpha', '--replace']), err => /--reset-data/.test(err.stderr))
   await assert.rejects(cli(staticSite, ['--slug', 'alpha', '--replace']), err => /--reset-data/.test(err.stderr))
+  assert.deepEqual(await listContainerDir('dynamic-data/alpha/.data.json.backups'), alphaBackups)
   assert.match(await (await fetch(alphaUrl)).text(), /<h1 id="version">v2<\/h1>/)
   assert.deepEqual(await (await fetch(`${alphaUrl}_burrow/data`)).json(), afterReplace)
 
+  const alphaPreResetRaw = await readContainerFile('dynamic-data/alpha/.data.json')
   await cli(changedContract, ['--slug', 'alpha', '--replace', '--reset-data'])
+  const alphaBackupsAfterReset = await listContainerDir('dynamic-data/alpha/.data.json.backups')
+  assert.equal(alphaBackupsAfterReset?.length, 2)
+  assert(alphaBackupsAfterReset.includes(alphaBackups[0]))
+  const resetBackupName = alphaBackupsAfterReset.find(name => name !== alphaBackups[0])
+  assert.match(resetBackupName, backupNameRe('reset'))
+  assert.equal(await readContainerFile(`dynamic-data/alpha/.data.json.backups/${resetBackupName}`), alphaPreResetRaw)
   assert.match(await (await fetch(alphaUrl)).text(), /<h1 id="version">v3<\/h1>/)
   const afterReset = await (await fetch(`${alphaUrl}_burrow/data`)).json()
   assert.equal(afterReset.tasks.length, 1)
@@ -1035,16 +1185,30 @@ try {
   assert.equal(afterReset.settings.sort, 'newest')
 
   const corruptSlug = await cli(siteV1, ['--slug', 'corrupt-check', '--replace'])
-  await writeContainerFile('persistence/corrupt-check/.data.json', '{not valid json')
+  await writeContainerFile('dynamic-data/corrupt-check/.data.json', '{not valid json')
   assert.equal((await fetch(`${corruptSlug}_burrow/data`)).status, 500)
-  assert.equal(await readContainerFile('persistence/corrupt-check/.data.json'), '{not valid json')
+  assert.equal(await readContainerFile('dynamic-data/corrupt-check/.data.json'), '{not valid json')
   await assert.rejects(cli(siteV1, ['--slug', 'corrupt-check', '--replace']), err => /corrupt/.test(err.stderr))
+  assert.equal(await listContainerDir('dynamic-data/corrupt-check/.data.json.backups'), null)
   await cli(siteV1, ['--slug', 'corrupt-check', '--replace', '--reset-data'])
   assert.equal((await (await fetch(`${corruptSlug}_burrow/data`)).json()).tasks.length, 2)
+  const corruptBackups1 = await listContainerDir('dynamic-data/corrupt-check/.data.json.backups')
+  assert.equal(corruptBackups1?.length, 1)
+  assert.match(corruptBackups1[0], backupNameRe('reset'))
+  assert.equal(
+    await readContainerFile(`dynamic-data/corrupt-check/.data.json.backups/${corruptBackups1[0]}`),
+    '{not valid json',
+  )
 
   await cli(staticSite, ['--slug', 'corrupt-check', '--replace', '--reset-data'])
   assert.equal((await fetch(`${corruptSlug}_burrow/data`)).status, 404)
-  console.log('ok: contract conflict protection, --reset-data lifecycle, and corrupt store handling')
+  const corruptBackups2 = await listContainerDir('dynamic-data/corrupt-check/.data.json.backups')
+  assert.equal(corruptBackups2?.length, 2)
+  assert(corruptBackups2.includes(corruptBackups1[0]))
+  assert(!corruptBackups2.includes('planted.json'))
+  await cli(staticSite, ['--slug', 'corrupt-check', '--replace'])
+  assert.deepEqual(await listContainerDir('dynamic-data/corrupt-check/.data.json.backups'), corruptBackups2)
+  console.log('ok: contract conflict protection, --reset-data lifecycle, corrupt store handling, and data backups')
 
   const failCtx = await browser.newContext()
   const failPage = await failCtx.newPage()
@@ -1080,7 +1244,7 @@ try {
   // padding cannot put the entire gzip stream inside the first half.
   const { stdout: rawTar } = await run('tar', ['-c', '-C', siteV2, '.'], { encoding: 'buffer' })
   const replaceArchive = gzipSync(rawTar)
-  const inFlight = await startInFlightReplace('persistence/concurrent', replaceArchive)
+  const inFlight = await startInFlightReplace('dynamic-data/concurrent', replaceArchive)
   let replaceOutcome
   try {
     assert.match(await (await fetch(concUrl)).text(), /<h1 id="version">v1<\/h1>/)
@@ -1097,16 +1261,26 @@ try {
     throw error
   }
   assert.equal(replaceOutcome.status, 200)
-  assert.equal(replaceOutcome.text, '/persistence/concurrent/')
+  assert.equal(replaceOutcome.text, '/dynamic-data/concurrent/')
   assert.match(await (await fetch(concUrl)).text(), /<h1 id="version">v2<\/h1>/)
   const afterRace = await (await fetch(`${concApi}/collections/tasks`)).json()
   assert(
     afterRace.some(task => task.id === 'race-task'),
     'Committed write during an in-flight --replace must survive publication',
   )
+  const concBackups = await listContainerDir('dynamic-data/concurrent/.data.json.backups')
+  assert.equal(concBackups?.length, 1)
+  assert.match(concBackups[0], backupNameRe('replace'))
+  const concBackupData = JSON.parse(
+    await readContainerFile(`dynamic-data/concurrent/.data.json.backups/${concBackups[0]}`),
+  )
+  assert(
+    concBackupData.data.tasks.some(task => task.id === 'race-task'),
+    'Replacement backup must include writes committed right before publication',
+  )
   console.log('ok: concurrent writes and writes during an in-flight --replace preserve all committed data')
 
-  const expiringUrl = await cli(siteV1, ['--slug', 'fleeting-data', '--replace', '--expires', '0.00002'])
+  const expiringUrl = await cli(siteV1, ['--slug', 'fleeting-data', '--replace'])
   assert.equal(
     (
       await fetch(`${expiringUrl}_burrow/data/collections/tasks`, {
@@ -1117,10 +1291,13 @@ try {
     ).status,
     201,
   )
+  await cli(siteV1, ['--slug', 'fleeting-data', '--replace', '--expires', '0.00002'])
+  assert.equal((await listContainerDir('dynamic-data/fleeting-data/.data.json.backups'))?.length, 1)
   await delay(3000)
   await restartServer()
   assert.equal((await fetch(expiringUrl)).status, 404)
   assert.equal((await fetch(`${expiringUrl}_burrow/data`)).status, 404)
+  assert.equal(await listContainerDir('dynamic-data/fleeting-data'), null)
   assert.equal(
     (
       await fetch(`${expiringUrl}_burrow/data/collections/tasks`, {
@@ -1132,7 +1309,7 @@ try {
     404,
   )
   assert.equal((await fetch(`${expiringUrl}_burrow/data`)).status, 404)
-  console.log('ok: expiry removes persisted data and data requests never recreate expired deploys')
+  console.log('ok: expiry removes saved data and data requests never recreate expired deploys')
 } finally {
   await browser.close()
   await stopLocalServer()
