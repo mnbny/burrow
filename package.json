@@ -1,6 +1,6 @@
 {
   "name": "@mnbny/burrow",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Self-hosted static hosting with a deploy CLI",
   "homepage": "https://github.com/mnbny/burrow#readme",
   "bugs": {
