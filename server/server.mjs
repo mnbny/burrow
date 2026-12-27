@@ -375,7 +375,6 @@ function serve(req, res, urlPath, search) {
   const extension = path.extname(file).toLowerCase()
   let contentType = MIME[extension] || 'application/octet-stream'
   if (extension === '.md' || extension === '.markdown') {
-    res.setHeader('Vary', 'Accept')
     const download = search.get('download') === '1'
     const raw = search.get('raw') === '1'
     if (!download && !raw && (req.headers.accept || '').includes('text/html')) {
@@ -536,6 +535,10 @@ http
       if (urlPath === '/_burrow/client.js') return serveSdk(req, res)
       if (urlPath === '/_burrow/readme') return serveReadme(req, res)
       if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) return end(res, 404, 'not found')
+      // A proxy cache keyed by URL would skip the password and outlive the deploy.
+      // Vary: * is needed because Nginx Proxy Manager ignores Cache-Control on assets.
+      res.setHeader('Cache-Control', 'private, no-cache')
+      res.setHeader('Vary', '*')
       if (isScopedBurrowPath(urlPath)) {
         return handleDataRequest(req, res, urlPath, {
           isAuthorized,
