@@ -271,6 +271,8 @@ Limits apply when hosted: 256 KiB per write request, and 5 MiB of saved data per
 
 One container. Run it behind your reverse proxy, which owns the domain and TLS. Allow request bodies at least as large as the upload cap in the proxy.
 
+In Nginx Proxy Manager, leave Cache Assets off for this host. It makes browsers keep images, styles, and scripts for up to a day, even after you replace or remove a deploy.
+
 This server requires Burrow CLI 0.1.0 or newer. If a deploy reports an incompatible version, update the CLI to the minimum version stated in the error.
 
 ```sh
