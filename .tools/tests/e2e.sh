@@ -104,6 +104,23 @@ check "original deploy is untouched" 401 "$(code "$HOST/reports/smoke/")"
 url4=$(cli fixtures --project "My Reports" --slug "Fancy Report")
 check "project and slug are slugified" "$HOST/my-reports/fancy-report/" "$url4"
 
+# The proxy caches asset extensions by URL, so a stored response would skip the
+# password, outlive a replacement, or keep refusing a correct password.
+asset="$HOST/reports/smoke/diagram.svg"
+check "asset opens with the password" 200 "$(code -u :secret "$asset")"
+check "asset stays protected after an authorized request" 401 "$(code "$asset")"
+check "asset opens with the password after a refusal" 200 "$(code -u :secret "$asset")"
+urlcache=$(cli fixtures --project reports --slug cached)
+check "public asset serves" 200 "$(code "${urlcache}style.css")"
+cli fixtures/index.html --project reports --slug cached --replace > /dev/null
+check "replacement removes a public asset at once" 404 "$(code "${urlcache}style.css")"
+datadir=$(mktemp -d)
+echo '<script type="application/json" id="burrow-config">{"collections":["files"],"data":{"files":[{"id":"a.png"}]}}</script>' > "$datadir/index.html"
+record="$(cli "$datadir" --project reports --slug cached-data --password secret)_burrow/data/collections/files/a.png"
+rm -rf "$datadir"
+check "record named like an asset opens with the password" 200 "$(code -u :secret "$record")"
+check "record named like an asset stays protected" 401 "$(code "$record")"
+
 urlfile=$(cli fixtures/index.html --project reports --slug single)
 check "single file deploys as the index" 200 "$(code "$urlfile")"
 
@@ -119,7 +136,7 @@ check "tools receive original Markdown" "$(cat fixtures/report.md)" "$(curl -fsS
 check "Markdown navigation gets HTML" 'text/html; charset=utf-8' "$(curl -s -o /dev/null -w '%{content_type}' -H 'Accept: text/html' "$urlmd")"
 check "raw mode gets the viewer" 'text/html; charset=utf-8' "$(curl -s -o /dev/null -w '%{content_type}' -H 'Accept: text/html' "$urlmd?view=raw")"
 check "explicit source bypasses the viewer" "$(cat fixtures/report.md)" "$(curl -fsS -H 'Accept: text/html' "$urlmd?raw=1")"
-check "Markdown responses vary by Accept" Accept "$(curl -sI "$urlmd" | tr -d '\r' | awk -F': ' 'tolower($1)=="vary"{print $2}')"
+check "responses opt out of shared caches" '*' "$(curl -sI "$urlmd" | tr -d '\r' | awk -F': ' 'tolower($1)=="vary"{print $2}')"
 check "viewer HEAD has HTML content type" 'text/html; charset=utf-8' "$(curl -sI -H 'Accept: text/html' "$urlmd" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-type"{print $2}')"
 check "download is an attachment in either view" "attachment; filename*=UTF-8''report.md" "$(curl -sI -H 'Accept: text/html' "$urlmd?view=raw&download=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-disposition"{print $2}')"
 download=$(mktemp)
