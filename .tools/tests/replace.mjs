@@ -164,6 +164,9 @@ try {
   assert.equal(await cli(first, ['--slug', 'New Notes', '--replace'], bundlePath), `${host}/replacement/new-notes/`)
   assert.equal(lifetime(await metadata('new-notes')), 30 * day)
   assert.equal(await contents(`${host}/replacement/new-notes/report.md`), '# First version\n')
+  // Storage limits each part of a path to 255 bytes, so a long slug leaves no room for a longer temporary name.
+  const longest = ['--slug', 'n'.repeat(250), '--replace']
+  assert.equal(await cli(first, longest), await cli(second, longest))
   console.log('ok: normal deploys still take a suffix; the bundled CLI creates missing replacement slugs with defaults')
 
   await assert.rejects(cli(first, ['--replace']), error => /--replace requires --slug/.test(error.stderr))

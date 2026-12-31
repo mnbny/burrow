@@ -164,6 +164,18 @@ if ! node replace.mjs "$HOST"; then
   check "replacement checks" passed failed
 fi
 
+# These two start their own servers, so they can run at the same time.
+node crash.mjs &
+crash_checks=$!
+# Unraid user shares are FUSE storage, where deleting a file that is still open works differently.
+docker run --rm --cap-add SYS_ADMIN --device /dev/fuse --security-opt apparmor=unconfined \
+  -v "$PWD/open-files.mjs:/open-files.mjs:ro" moonbunny-burrow-test-app sh -c "
+    apk add --no-cache -q unionfs-fuse && mkdir /branch /fuse && unionfs -o allow_other /branch=RW /fuse &&
+    node /open-files.mjs /server.mjs $CLI_VERSION /fuse" &
+open_file_checks=$!
+wait "$crash_checks" || check "crash recovery checks" passed failed
+wait "$open_file_checks" || check "open file checks" passed failed
+
 if ! compose exec -T app node --input-type=module - "$CLI_VERSION" < upload.mjs; then
   check "upload completion checks" passed failed
 fi
@@ -247,6 +259,10 @@ check "non-expiring deploy survives the sweep" 200 "$(code "$url6")"
 
 if ! node dynamic-data.mjs "$HOST"; then
   check "dynamic data checks" passed failed
+fi
+
+if ! node sqlite.mjs "$HOST"; then
+  check "SQLite checks" passed failed
 fi
 
 HIDE_FOOTER=1 compose up -d --force-recreate --quiet-pull
