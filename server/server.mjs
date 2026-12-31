@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { pipeline } from 'node:stream'
 import zlib from 'node:zlib'
 import { lt, valid } from 'semver'
 
@@ -14,20 +15,31 @@ import loginScript from './components/login.client.mjs'
 import loginError from './components/login-error.html'
 import { markdownPage } from './components/markdown.mjs'
 import styles from './components/page.css'
-import {
-  handleDataRequest,
-  isScopedBurrowPath,
-  prepareDeployStore,
-  preserveDataBackups,
-  serveSdk,
-} from './dynamic-data.mjs'
+import { handleDataRequest, prepareDeployStore, serveSdk } from './dynamic-data.mjs'
 import { DataError } from './dynamic-data-core.mjs'
+import { acceptUploadedDatabase, forgetDatabase, handleSqlRequest, prepareDeployDatabase } from './sql.mjs'
+import { isScopedBurrowPath, sendError } from './utils/api.mjs'
+import {
+  backupPath,
+  DATA_FILE,
+  DATABASE_FILE,
+  discard,
+  isPresent,
+  listBackups,
+  META_FILE,
+  preserveBackups,
+  readMeta,
+  removeUploadedServerFiles,
+  statOrNull,
+  updateMeta,
+} from './utils/storage.mjs'
 
 const ROOT = process.env.DATA_DIR || '/data'
 const PORT = process.env.PORT || 8080
 const TOKENS = (process.env.DEPLOY_TOKENS || '').split(',').filter(Boolean)
 // Raise this only when deploys from older CLIs are no longer supported.
 const MIN_CLI_VERSION = '0.1.0'
+const MAINTENANCE_HEADER = 'x-burrow-maintenance'
 
 // When started as root, fix the data ownership and drop privileges before
 // anything listens, so a volume written by an older root image keeps working
@@ -66,12 +78,6 @@ const SEGMENT = /^[\w-][\w.-]*$/ // a leading dot is excluded so a slug can neve
 const MAX_BODY = (Number(process.env.MAX_BODY_MB) || 50) * 1024 * 1024
 const MAX_EXTRACTED = 10 * MAX_BODY // gzip expands, so the output needs its own cap
 
-const readMeta = dir => {
-  const meta = JSON.parse(fs.readFileSync(path.join(dir, '.meta.json'), 'utf8'))
-  // Existing deploys store user:pass; their password still opens the page.
-  return { ...meta, password: meta.auth?.slice(meta.auth.indexOf(':') + 1) }
-}
-
 // Sessions are HMAC tokens under a per-boot key: stateless to verify, and a
 // restart signs everyone out rather than persisting a secret anywhere.
 const SECRET = randomBytes(32)
@@ -84,6 +90,11 @@ const sessionToken = (slugKey, password) =>
 // Hashing both sides first permits a timing-safe compare of unequal lengths.
 const safeEqual = (a, b) =>
   timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
+
+function hasDeployToken(req) {
+  const given = (req.headers.authorization || '').replace('Bearer ', '')
+  return TOKENS.some(token => safeEqual(token, given))
+}
 
 const README_ETAG = `"${createHash('sha256').update(readme).digest('base64url')}"`
 
@@ -121,7 +132,9 @@ function isAuthorized(req, slugKey, password) {
   return hasSession(req, slugKey, password) || hasBasicAuth(req, password)
 }
 
-const LOGIN_PAGE = `<!doctype html>
+function builtInPage(options) {
+  const { title, message, form = '', toast = '' } = options
+  return `<!doctype html>
 <html lang="en" data-theme="moonbunny">
   <!-- ${fontLicenses} -->
   <head>
@@ -129,36 +142,50 @@ const LOGIN_PAGE = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <link rel="help" href="/_burrow/readme" />
-    <title>Sign in · Burrow</title>
+    <title>${title} · Burrow</title>
     <style>${styles}</style>
   </head>
   <body class="bg-base-100 font-sans text-base-content antialiased selection:bg-primary selection:text-primary-content">
     <div class="mx-auto flex min-h-dvh w-full max-w-7xl flex-col px-5 py-7 sm:px-8 sm:py-10">
       <main class="flex flex-1 items-center justify-center py-6">
-        <section aria-labelledby="protected-message" class="w-full max-w-md border-2 border-primary p-5 sm:p-7">
-          <p id="protected-message" class="text-center text-base leading-7 text-base-content/65">This page is protected.</p>
-          <form method="post" action="" class="mt-7 grid gap-5">
+        <section aria-labelledby="message" class="w-full max-w-md border-2 border-primary p-5 sm:p-7">
+          <p id="message" class="text-center text-base leading-7 text-base-content/65">${message}</p>
+          ${form}
+        </section>
+      </main>
+      ${footer}
+    </div>
+    ${toast}
+  </body>
+</html>
+`
+}
+
+const SIGN_IN_FORM = `<form method="post" action="" class="mt-7 grid gap-5">
             <div>
               <label for="p" class="block bg-primary px-3 py-3 font-mono text-xs font-bold tracking-[0.08em] text-primary-content uppercase sm:text-sm">Password</label>
               <input id="p" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required autofocus
                 class="h-14 w-full min-w-0 rounded-none border-2 border-primary bg-base-100 px-4 text-base font-medium outline-none placeholder:text-base-content/45 focus:shadow-[4px_4px_0] focus:shadow-focus" />
             </div>
             <button type="submit" class="outline-button btn mt-2 mb-1 h-14 w-full text-base sm:text-lg">Continue</button>
-          </form>
-        </section>
-      </main>
-      ${footer}
-    </div>
-    %%ERROR%%
-  </body>
-</html>
-`
+          </form>`
 
 const loginPage = (res, error) => {
   res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' })
   res.end(
-    LOGIN_PAGE.replace('%%ERROR%%', () => (error ? `${loginError}<script type="module">${loginScript}</script>` : '')),
+    builtInPage({
+      title: 'Sign in',
+      message: 'This page is protected.',
+      form: SIGN_IN_FORM,
+      toast: error ? `${loginError}<script type="module">${loginScript}</script>` : '',
+    }),
   )
+}
+
+function sendMaintenanceNotice(req, res) {
+  if (!(req.headers.accept || '').includes('text/html')) return end(res, 503, 'this deploy is in maintenance')
+  res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8' })
+  res.end(builtInPage({ title: 'Maintenance', message: 'This page is being updated. Check back in a few minutes.' }))
 }
 
 // tar refuses absolute symlinks but extracts relative ones, which would let a served
@@ -172,9 +199,43 @@ function scrub(dir) {
   }
 }
 
+// Moves a deploy out of reach at once, so files that outlive a failed delete are never served.
+function retire(dir) {
+  const retired = path.join(ROOT, '.staging', randomUUID())
+  fs.mkdirSync(path.dirname(retired), { recursive: true })
+  fs.renameSync(dir, retired)
+  discard(retired)
+}
+
+// A replacement parks the old deploy here while the directories swap.
+const PARKED_ROOT = path.join(ROOT, '.replacing')
+
+// Restores a parked deploy if the new one never went live, and otherwise backs up its data and retires it.
+function settleReplacement(parked, destination, options) {
+  const { resetData = false } = options ?? {}
+  if (!isPresent(destination)) {
+    fs.mkdirSync(path.dirname(destination), { recursive: true })
+    return fs.renameSync(parked, destination)
+  }
+  // This can run long after the replacement, so the time comes from the deploy that did it.
+  preserveBackups(parked, destination, { replacedAt: readMeta(destination).deployedAt, resetData })
+  retire(parked)
+}
+
+function recoverReplacements() {
+  for (const name of fs.globSync('*/*', { cwd: PARKED_ROOT })) {
+    try {
+      settleReplacement(path.join(PARKED_ROOT, name), path.join(ROOT, name))
+    } catch (error) {
+      console.error('replacement recovery failed:', error)
+    }
+  }
+}
+
 function deploy(req, res, urlPath) {
-  const token = (req.headers.authorization || '').replace('Bearer ', '')
-  if (!TOKENS.includes(token)) return end(res, 401, 'bad token')
+  if (!hasDeployToken(req)) return end(res, 401, 'bad token')
+  // A database has its own path, so an older server rejects it instead of publishing a page without its data.
+  const hasDatabase = urlPath.startsWith('/_deploy-db/')
 
   const cliVersion = valid(req.headers['x-burrow-version'])
   if (!cliVersion || lt(cliVersion, MIN_CLI_VERSION))
@@ -189,7 +250,7 @@ function deploy(req, res, urlPath) {
   if (resetData && !replace) return end(res, 400, 'reset-data requires replace')
   let project, preferred
   try {
-    const [rawProject, rawSlug, extra] = urlPath.slice('/_deploy/'.length).split('/')
+    const [rawProject, rawSlug, extra] = urlPath.split('/').slice(2)
     if (!rawProject || extra) return end(res, 400, 'bad project/slug')
     if (replace && !rawSlug) return end(res, 400, 'replace requires a slug')
     project = kebabCase(decodeURIComponent(rawProject))
@@ -214,7 +275,7 @@ function deploy(req, res, urlPath) {
   fs.mkdirSync(staging, { recursive: true })
 
   const fail = (code, msg) => {
-    fs.rmSync(staging, { recursive: true, force: true })
+    discard(staging)
     if (!res.headersSent) end(res, code, msg)
   }
   const abort = (code, msg) => {
@@ -251,17 +312,28 @@ function deploy(req, res, urlPath) {
   })
   req.pipe(gunzip).pipe(tar.stdin)
 
-  tar.on('close', code => {
+  tar.on('close', async code => {
     try {
-      if (res.headersSent) return fs.rmSync(staging, { recursive: true, force: true })
+      if (res.headersSent) return discard(staging)
       if (code !== 0) return fail(400, 'extract failed')
       scrub(staging)
+      removeUploadedServerFiles(staging)
+      if (hasDatabase) {
+        await acceptUploadedDatabase(staging)
+        // The client can disconnect during the check.
+        if (res.headersSent) return discard(staging)
+      }
 
+      // The rest is one synchronous turn, so no request can see or change a half-published deploy.
       const destination = path.join(ROOT, project, preferred)
+      const parked = path.join(PARKED_ROOT, project, preferred)
+      // Still here only if an earlier replacement of this slug could not finish.
+      if (isPresent(parked)) settleReplacement(parked, destination)
       // Read settings and data at publication time so concurrent replacements inherit
       // the latest state, rather than what was present when the upload began.
-      const previous = replace && fs.existsSync(destination) ? readMeta(destination) : undefined
+      const previous = replace && isPresent(destination) ? readMeta(destination) : undefined
       prepareDeployStore(staging, destination, { hasDestination: Boolean(previous), resetData })
+      prepareDeployDatabase(staging, destination, { previous, hasUpload: hasDatabase })
       const now = Date.now()
       let expiresAt = days === 0 ? null : new Date(now + (days ?? 30) * 86_400_000).toISOString()
       if (days === undefined && previous) expiresAt = previous.expiresAt
@@ -272,35 +344,26 @@ function deploy(req, res, urlPath) {
       }
       const credentials = auth ?? previous?.auth
       if (credentials) meta.auth = credentials
-      const metaFile = path.join(staging, '.meta.json')
-      // The payload may have shipped this name, even as a directory.
-      fs.rmSync(metaFile, { recursive: true, force: true })
-      fs.writeFileSync(metaFile, JSON.stringify(meta))
+      fs.writeFileSync(path.join(staging, META_FILE), JSON.stringify(meta))
 
       fs.mkdirSync(path.join(ROOT, project), { recursive: true })
       let slug = preferred
       if (previous) {
-        const previousDir = path.join(ROOT, '.staging', randomUUID())
+        fs.mkdirSync(path.dirname(parked), { recursive: true })
         // Synchronous renames cannot interleave with reads or another publish
         // in this server. Keep the old directory until the new one is in place.
-        fs.renameSync(destination, previousDir)
+        fs.renameSync(destination, parked)
         try {
           fs.renameSync(staging, destination)
         } catch (error) {
-          fs.renameSync(previousDir, destination)
+          fs.renameSync(parked, destination)
           throw error
         }
         try {
-          preserveDataBackups(previousDir, destination, { now, resetData })
-          try {
-            fs.rmSync(previousDir, { recursive: true, force: true })
-          } catch (error) {
-            // Publishing succeeded; the staging sweep can retry this cleanup.
-            console.error('replacement cleanup failed:', error)
-          }
+          settleReplacement(parked, destination, { resetData })
         } catch (error) {
-          // Publishing already succeeded. Leave previousDir for manual recovery until the staging sweep removes it a day later.
-          console.error('data backup failed:', error)
+          // The new deploy is live. The next replacement or sweep tries again.
+          console.error('replacement cleanup failed:', error)
         }
       } else {
         try {
@@ -313,12 +376,101 @@ function deploy(req, res, urlPath) {
           fs.renameSync(staging, path.join(ROOT, project, slug))
         }
       }
+      if (hasDatabase || !previous) forgetDatabase(`${project}/${slug}`)
       end(res, 200, `/${project}/${slug}/`)
     } catch (error) {
       if (error instanceof DataError) return fail(error.status, error.message)
       fail(500, 'deploy failed')
     }
   })
+}
+
+function sendFile(req, res, file, contentType) {
+  // Open before yielding so a replacement cannot change the file between its
+  // authorization check and the stream's otherwise asynchronous open.
+  const stream = req.method === 'HEAD' ? null : fs.createReadStream(file, { fd: fs.openSync(file, 'r') })
+  res.writeHead(200, { 'Content-Type': contentType })
+  if (!stream) return res.end()
+  // Unlike pipe, this also closes the file when the client leaves early.
+  pipeline(stream, res, () => {})
+}
+
+function setMaintenance(req, res, slugDir, slugKey) {
+  const isOn = Boolean(readMeta(slugDir).maintenance)
+  if (req.method === 'PUT') {
+    if (!isOn) {
+      updateMeta(slugDir, { maintenance: new Date().toISOString() })
+      // A query from before must not save over a database that is pulled from now on.
+      forgetDatabase(slugKey)
+    }
+    return end(res, 200, 'maintenance is on')
+  }
+  if (req.method === 'DELETE') {
+    if (isOn) updateMeta(slugDir, { maintenance: undefined, pulled: undefined })
+    return end(res, 200, 'maintenance is off')
+  }
+  end(res, 405, 'method not allowed')
+}
+
+// The CLI sends this after it saved a pulled database. Nothing can write during maintenance, so that copy still
+// matches the live database, and only then can a deploy replace it. The server cannot see for itself whether a
+// download was saved, because a proxy can take all of it from the server and still lose the client.
+function confirmPull(req, res, slugDir) {
+  if (req.method !== 'PUT') return end(res, 405, 'method not allowed')
+  const { maintenance } = readMeta(slugDir)
+  // A slow download can outlast the maintenance it started in.
+  if (!maintenance || req.headers[MAINTENANCE_HEADER] !== maintenance) {
+    return end(res, 409, 'maintenance ended during the download; turn it on and pull again')
+  }
+  updateMeta(slugDir, { pulled: true })
+  end(res, 200, 'pull confirmed')
+}
+
+// Maintenance blocks none of this, because agents work on a deploy's data during it.
+function manageDeploy(req, res, urlPath) {
+  if (!hasDeployToken(req)) return end(res, 401, 'bad token')
+
+  let parts
+  try {
+    parts = urlPath.split('/').slice(2).map(decodeURIComponent)
+  } catch {
+    return end(res, 404, 'not found')
+  }
+  const [project, slug] = parts.slice(0, 2).map(name => kebabCase(name))
+  const [resource, backup] = parts.slice(2)
+  const isKnown = resource === 'backups' ? parts.length <= 4 : parts.length === 3
+  if (!isKnown || !['backups', 'data', 'db', 'maintenance', 'pulled'].includes(resource)) {
+    return end(res, 404, 'not found')
+  }
+  if (backup !== undefined && !SEGMENT.test(backup)) return end(res, 404, 'not found')
+
+  const slugDir = path.join(ROOT, project, slug)
+  if (!SEGMENT.test(project) || !SEGMENT.test(slug) || !fs.existsSync(slugDir)) return end(res, 404, 'deploy not found')
+
+  if (resource === 'maintenance') return setMaintenance(req, res, slugDir, `${project}/${slug}`)
+  if (resource === 'pulled') return confirmPull(req, res, slugDir)
+  if (req.method !== 'GET') return end(res, 405, 'method not allowed')
+
+  function send(file, missing) {
+    if (!statOrNull(file)?.isFile()) return end(res, 404, missing)
+    sendFile(req, res, file, path.extname(file) === '.json' ? 'application/json' : 'application/vnd.sqlite3')
+  }
+
+  if (resource === 'backups') {
+    if (backup !== undefined) return send(backupPath(slugDir, backup), `no backup named ${backup}`)
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    return res.end(JSON.stringify(listBackups(slugDir)))
+  }
+
+  const database = path.join(slugDir, DATABASE_FILE)
+  if (resource === 'data') {
+    const hint = statOrNull(database) ? '; pass --db to pull its database' : ''
+    return send(path.join(slugDir, DATA_FILE), `this deploy has no JSON data${hint}`)
+  }
+
+  const { maintenance } = readMeta(slugDir)
+  if (maintenance) res.setHeader(MAINTENANCE_HEADER, maintenance)
+  send(database, 'this deploy has no database')
 }
 
 function serve(req, res, urlPath, search) {
@@ -338,25 +490,19 @@ function serve(req, res, urlPath, search) {
 
   if (parts.length >= 2) {
     const slugDir = path.join(ROOT, parts[0], parts[1])
-    let expected
+    let meta
     try {
-      expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).password : undefined
+      meta = fs.existsSync(path.join(slugDir, META_FILE)) ? readMeta(slugDir) : {}
     } catch {
       // The sweep can remove the slug mid-request.
       return end(res, 404, 'not found')
     }
+    if (meta.maintenance) return sendMaintenanceNotice(req, res)
+    const expected = meta.password
     if (expected && !isAuthorized(req, `${parts[0]}/${parts[1]}`, expected)) {
       // A navigation gets the sign-in page; an asset or script gets a bare 401.
       if (req.method === 'GET' && (req.headers.accept || '').includes('text/html')) return loginPage(res, false)
       return end(res, 401, 'auth required; send the password with Basic auth, see /_burrow/readme')
-    }
-  }
-
-  const statOrNull = target => {
-    try {
-      return fs.statSync(target)
-    } catch {
-      return null
     }
   }
 
@@ -389,13 +535,28 @@ function serve(req, res, urlPath, search) {
       res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${name}`)
     }
   }
-  // Open before yielding so a replacement cannot change the file between its
-  // authorization check and the stream's otherwise asynchronous open.
-  const stream = req.method === 'HEAD' ? null : fs.createReadStream(file, { fd: fs.openSync(file, 'r') })
-  res.writeHead(200, { 'Content-Type': contentType })
-  if (!stream) return res.end()
-  stream.on('error', () => res.destroy())
-  stream.pipe(res)
+  sendFile(req, res, file, contentType)
+}
+
+function serveApi(req, res, urlPath) {
+  try {
+    let parts
+    try {
+      parts = urlPath.split('/').filter(Boolean).map(decodeURIComponent)
+    } catch {
+      throw new DataError(400, 'Malformed path.', 'BAD_PATH')
+    }
+    const [project, slug, , api, ...rest] = parts
+    if (!SEGMENT.test(project) || !SEGMENT.test(slug)) throw new DataError(404, 'Not found.', 'NOT_FOUND')
+
+    const slugDir = path.join(ROOT, project, slug)
+    const target = { isAuthorized, rest, root: ROOT, slugDir, slugKey: `${project}/${slug}` }
+    if (api === 'data') return handleDataRequest(req, res, target)
+    if (api === 'sql') return handleSqlRequest(req, res, target)
+    throw new DataError(404, 'Not found.', 'NOT_FOUND')
+  } catch (error) {
+    sendError(res, error)
+  }
 }
 
 function login(req, res, urlPath, search) {
@@ -408,13 +569,14 @@ function login(req, res, urlPath, search) {
   if (parts.length < 2 || parts.some(p => p.startsWith('.') || p.includes('/'))) return end(res, 404, 'not found')
 
   const slugDir = path.join(ROOT, parts[0], parts[1])
-  let expected
+  let meta
   try {
-    expected = fs.existsSync(path.join(slugDir, '.meta.json')) ? readMeta(slugDir).password : undefined
+    meta = readMeta(slugDir)
   } catch {
     return end(res, 404, 'not found')
   }
-  if (!expected) return end(res, 404, 'not found')
+  if (meta.maintenance) return sendMaintenanceNotice(req, res)
+  if (!meta.password) return end(res, 404, 'not found')
 
   let body = ''
   req.on('data', chunk => {
@@ -423,15 +585,17 @@ function login(req, res, urlPath, search) {
   })
   req.on('end', () => {
     try {
-      const form = new URLSearchParams(body)
-      const given = form.get('password') ?? ''
-      if (!safeEqual(given, expected)) return loginPage(res, true)
+      // The deploy can change while the body arrives.
+      const { maintenance, password } = readMeta(slugDir)
+      if (maintenance) return sendMaintenanceNotice(req, res)
+      const given = new URLSearchParams(body).get('password') ?? ''
+      if (!password || !safeEqual(given, password)) return loginPage(res, true)
 
       const slugKey = `${parts[0]}/${parts[1]}`
       res.writeHead(303, {
         // A single leading slash keeps redirects local for //-prefixed requests.
         Location: urlPath.replace(/^\/+/, '/') + (search.size ? `?${search}` : ''),
-        'Set-Cookie': `${COOKIE}=${sessionToken(slugKey, expected)}; Path=/${slugKey}; Max-Age=2592000; HttpOnly; SameSite=Lax`,
+        'Set-Cookie': `${COOKIE}=${sessionToken(slugKey, password)}; Path=/${slugKey}; Max-Age=2592000; HttpOnly; SameSite=Lax`,
       })
       res.end()
     } catch {
@@ -441,13 +605,16 @@ function login(req, res, urlPath, search) {
 }
 
 function sweep() {
+  // Before anything else, so neither the rest of a sweep nor the first request sees a half-finished replacement.
+  recoverReplacements()
+
   // A staging dir left behind by a crashed deploy is garbage after a day.
   const stagingRoot = path.join(ROOT, '.staging')
   if (fs.existsSync(stagingRoot)) {
     for (const name of fs.readdirSync(stagingRoot)) {
       const dir = path.join(stagingRoot, name)
       try {
-        if (fs.statSync(dir).mtimeMs < Date.now() - 86_400_000) fs.rmSync(dir, { recursive: true, force: true })
+        if (fs.statSync(dir).mtimeMs < Date.now() - 86_400_000) discard(dir)
       } catch {
         // A deploy can publish or clean the entry mid-scan.
       }
@@ -462,7 +629,11 @@ function sweep() {
       const slugDir = path.join(projectDir, slug)
       try {
         const { expiresAt } = readMeta(slugDir)
-        if (expiresAt && Date.parse(expiresAt) < Date.now()) fs.rmSync(slugDir, { recursive: true, force: true })
+        if (!expiresAt || Date.parse(expiresAt) >= Date.now()) continue
+        // The deploy that this one replaced is still parked, and would come back in its place.
+        if (isPresent(path.join(PARKED_ROOT, project, slug))) continue
+        retire(slugDir)
+        forgetDatabase(`${project}/${slug}`)
       } catch {
         // A slug without readable metadata never expires.
       }
@@ -531,7 +702,11 @@ http
       res.setHeader('Link', '</_burrow/readme>; rel="help"')
       const urlPath = req.url.split('?')[0]
       const search = new URLSearchParams(req.url.slice(urlPath.length))
-      if (req.method === 'PUT' && urlPath.startsWith('/_deploy/')) return deploy(req, res, urlPath)
+      const [, area, , , resource] = urlPath.split('/')
+      const isManagement = area === '_deploy' && Boolean(resource)
+      if (req.method === 'PUT' && ['_deploy', '_deploy-db'].includes(area) && !isManagement) {
+        return deploy(req, res, urlPath)
+      }
       if (urlPath === '/_burrow/client.js') return serveSdk(req, res)
       if (urlPath === '/_burrow/readme') return serveReadme(req, res)
       if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) return end(res, 404, 'not found')
@@ -539,14 +714,8 @@ http
       // Vary: * is needed because Nginx Proxy Manager ignores Cache-Control on assets.
       res.setHeader('Cache-Control', 'private, no-cache')
       res.setHeader('Vary', '*')
-      if (isScopedBurrowPath(urlPath)) {
-        return handleDataRequest(req, res, urlPath, {
-          isAuthorized,
-          readMeta,
-          root: ROOT,
-          segmentRe: SEGMENT,
-        })
-      }
+      if (isManagement) return manageDeploy(req, res, urlPath)
+      if (isScopedBurrowPath(urlPath)) return serveApi(req, res, urlPath)
       if (req.method === 'POST') return login(req, res, urlPath, search)
       if (req.method === 'GET' || req.method === 'HEAD') return serve(req, res, urlPath, search)
       end(res, 405, 'method not allowed')
