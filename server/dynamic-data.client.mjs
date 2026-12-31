@@ -43,7 +43,7 @@ function resolveDeployApiBase(pathname) {
   }
   if (!SEGMENT.test(project) || !SEGMENT.test(slug)) return null
   if (project === '_burrow' || project === '_deploy') return null
-  return `/${encodeURIComponent(project)}/${encodeURIComponent(slug)}/_burrow/data`
+  return `/${encodeURIComponent(project)}/${encodeURIComponent(slug)}/_burrow`
 }
 
 function generateClientId() {
@@ -87,7 +87,7 @@ if (mode === 'hosted') {
     note.dataset.burrowAgentNote = ''
     note.style.cssText =
       'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
-    note.textContent = `Agents: this page's data can be read and changed directly over HTTP instead of through the page controls. GET ${base} returns all data; PATCH ${base}/collections/{name}/{id} with a JSON body updates a record. In this page, fetch() works without extra auth. Outside the browser, send the page password with HTTP Basic auth (curl -u :PASSWORD). Full guide: ${location.origin}/_burrow/readme`
+    note.textContent = `Agents: this page's data can be read and changed directly over HTTP instead of through the page controls. GET ${base}/data returns all JSON data; PATCH ${base}/data/collections/{name}/{id} with a JSON body updates a record. If the page has a SQLite database, POST ${base}/sql with {"sql": "...", "params": [...]} runs a statement. In this page, fetch() works without extra auth. Outside the browser, send the page password with HTTP Basic auth (curl -u :PASSWORD). Full guide: ${location.origin}/_burrow/readme`
     document.body.prepend(note)
   })
 }
@@ -127,7 +127,7 @@ async function request(path, options) {
   const init = { credentials: 'same-origin', headers, method }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
-    init.body = JSON.stringify(body)
+    init.body = typeof body === 'string' ? body : JSON.stringify(body)
   }
 
   const response = await fetch(`${apiBase}${path}`, init)
@@ -148,7 +148,7 @@ async function request(path, options) {
   }
 
   if (contentType !== 'application/json') {
-    throw new DataError(response.status, 'Expected JSON response from Burrow data API.', 'INVALID_RESPONSE')
+    throw new DataError(response.status, 'Expected JSON response from Burrow.', 'INVALID_RESPONSE')
   }
   return payload
 }
@@ -170,7 +170,7 @@ let renderSeq = 0
 
 async function snapshot() {
   if (mode === 'local') return getSnapshot(await getLocalStore())
-  return request('')
+  return request('/data')
 }
 
 async function refresh() {
@@ -207,7 +207,7 @@ function collection(name) {
     async list() {
       assertName(name, 'collection')
       if (mode === 'local') return listCollection(await getLocalStore(), name)
-      return request(`/collections/${encodedName}`)
+      return request(`/data/collections/${encodedName}`)
     },
     async get(id) {
       assertName(name, 'collection')
@@ -220,7 +220,7 @@ function collection(name) {
           throw error
         }
       }
-      return request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { allowRecordMissing: true })
+      return request(`/data/collections/${encodedName}/${encodeURIComponent(id)}`, { allowRecordMissing: true })
     },
     async create(record) {
       assertName(name, 'collection')
@@ -228,7 +228,7 @@ function collection(name) {
       const created =
         mode === 'local'
           ? createCollectionRecord(await getLocalStore(), name, clean, generateClientId)
-          : await request(`/collections/${encodedName}`, { method: 'POST', body: clean })
+          : await request(`/data/collections/${encodedName}`, { method: 'POST', body: clean })
       await notifyRenderers()
       return created
     },
@@ -239,7 +239,10 @@ function collection(name) {
       const updated =
         mode === 'local'
           ? updateCollectionRecord(await getLocalStore(), name, id, clean)
-          : await request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { method: 'PATCH', body: clean })
+          : await request(`/data/collections/${encodedName}/${encodeURIComponent(id)}`, {
+              method: 'PATCH',
+              body: clean,
+            })
       await notifyRenderers()
       return updated
     },
@@ -249,7 +252,7 @@ function collection(name) {
       if (mode === 'local') {
         deleteCollectionRecord(await getLocalStore(), name, id)
       } else {
-        await request(`/collections/${encodedName}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+        await request(`/data/collections/${encodedName}/${encodeURIComponent(id)}`, { method: 'DELETE' })
       }
       await notifyRenderers()
     },
@@ -262,7 +265,7 @@ function singleton(name) {
     async get() {
       assertName(name, 'singleton')
       if (mode === 'local') return getSingleton(await getLocalStore(), name)
-      return request(`/singletons/${encodedName}`)
+      return request(`/data/singletons/${encodedName}`)
     },
     async update(patch) {
       assertName(name, 'singleton')
@@ -270,11 +273,44 @@ function singleton(name) {
       const updated =
         mode === 'local'
           ? updateSingleton(await getLocalStore(), name, clean)
-          : await request(`/singletons/${encodedName}`, { method: 'PATCH', body: clean })
+          : await request(`/data/singletons/${encodedName}`, { method: 'PATCH', body: clean })
       await notifyRenderers()
       return updated
     },
   })
+}
+
+// JSON has no undefined, NaN, or Infinity, and would save null in their place.
+function assertSendable(statement) {
+  const { params } = statement
+  for (const value of Array.isArray(params) ? params : Object.values(params ?? {})) {
+    if (value === undefined || (typeof value === 'number' && !Number.isFinite(value))) {
+      throw new DataError(400, `burrow.sql cannot send ${value}. Use null for an empty value.`, 'SQL_ERROR')
+    }
+  }
+}
+
+// The server runs one query at a time for each deploy, so calls wait here instead of timing out in its queue.
+let lastQuery = Promise.resolve()
+
+async function sql(query, params) {
+  if (mode === 'local') {
+    throw new DataError(400, 'burrow.sql works only on a page deployed with a database.', 'HOSTED_ONLY')
+  }
+  const statements = Array.isArray(query) ? query : [{ sql: query, params }]
+  statements.forEach(assertSendable)
+  // Serialized now, because the page can reuse its objects while this waits.
+  const body = JSON.stringify(Array.isArray(query) ? { statements } : statements[0])
+  const result = lastQuery.then(() => request('/sql', { method: 'POST', body }))
+  lastQuery = result.catch(() => {})
+  return result
+}
+
+async function sqlVersion() {
+  if (mode === 'local') {
+    throw new DataError(400, 'burrow.sqlVersion works only on a page deployed with a database.', 'HOSTED_ONLY')
+  }
+  return (await request('/sql')).version
 }
 
 async function mount(render) {
@@ -308,4 +344,6 @@ window.burrow = Object.freeze({
   refresh,
   singleton,
   snapshot,
+  sql,
+  sqlVersion,
 })
