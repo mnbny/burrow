@@ -6,7 +6,7 @@ import path from 'node:path'
 import { DataError } from './dynamic-data-core.mjs'
 import workerScript from './sql.worker.mjs'
 import { authorizeApiRequest, readBody, requireJsonBody, requireSameOrigin, sendJson } from './utils/api.mjs'
-import { DATABASE_FILE, discard, isPresent, linkOrCopy, statOrNull } from './utils/storage.mjs'
+import { DATA_FILE, DATABASE_FILE, discard, isPresent, linkOrCopy, statOrNull } from './utils/storage.mjs'
 
 // The CLI adds the database to its archive under this name, which no site is likely to use.
 const UPLOADED_DATABASE = '.burrow-upload.sqlite'
@@ -182,9 +182,9 @@ function busy() {
 
 async function runQuery(req, res, target, options) {
   const { input, database } = options
-  const { root, slugDir, slugKey } = target
+  const { root, slugKey } = target
   authorizeApiRequest(req, target)
-  const live = requireDatabase(slugDir)
+  const live = requireDatabase(target)
   let { version } = databaseOf(slugKey)
 
   const job = path.join(root, '.staging', randomUUID())
@@ -218,10 +218,14 @@ async function runQuery(req, res, target, options) {
   }
 }
 
-function requireDatabase(slugDir) {
+function requireDatabase(target) {
+  const { slugDir, slugKey } = target
   const live = path.join(slugDir, DATABASE_FILE)
   if (!fs.existsSync(live)) {
-    throw new DataError(404, 'This deploy has no database. Add one with burrow deploy --db.', 'DATABASE_NOT_FOUND')
+    const hint = fs.existsSync(path.join(slugDir, DATA_FILE))
+      ? `It has JSON data; use /${slugKey}/_burrow/data.`
+      : 'Add one with burrow deploy --db.'
+    throw new DataError(404, `This deploy has no database. ${hint}`, 'DATABASE_NOT_FOUND')
   }
   return live
 }
@@ -232,7 +236,7 @@ export function handleSqlRequest(req, res, target) {
   if (target.rest.length) throw new DataError(404, 'Not found.', 'NOT_FOUND')
   if (req.method === 'GET') {
     authorizeApiRequest(req, target)
-    requireDatabase(target.slugDir)
+    requireDatabase(target)
     return sendJson(res, 200, databaseOf(target.slugKey))
   }
   if (req.method !== 'POST') throw new DataError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED')
@@ -240,7 +244,7 @@ export function handleSqlRequest(req, res, target) {
   requireSameOrigin(req)
   requireJsonBody(req, MAX_SQL_BODY)
   authorizeApiRequest(req, target)
-  requireDatabase(target.slugDir)
+  requireDatabase(target)
 
   if (openRequests >= MAX_OPEN_REQUESTS) throw busy()
   openRequests += 1

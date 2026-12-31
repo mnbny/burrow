@@ -12,7 +12,10 @@ export function sendJson(res, status, payload) {
 export function sendError(res, error) {
   if (res.headersSent || res.destroyed) return
   if (error instanceof DataError) {
-    return sendJson(res, error.status, { error: error.message, code: error.code })
+    const { status, message, code } = error
+    // Agents guess endpoints and overlook the Link header, so these answers name the guide in their text.
+    const isWrongRequest = status === 404 || status === 405
+    return sendJson(res, status, { error: isWrongRequest ? `${message} See /_burrow/readme.` : message, code })
   }
   console.error('request failed:', error)
   return sendJson(res, 500, { error: 'Internal server error.', code: 'SERVER_ERROR' })

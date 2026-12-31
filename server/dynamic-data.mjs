@@ -217,7 +217,7 @@ export function handleDataRequest(req, res, target) {
     const live = readLiveStore(slugDir)
     if (!live) {
       const hasDatabase = fs.existsSync(path.join(slugDir, DATABASE_FILE))
-      const hint = hasDatabase ? ` It has a SQLite database; use /${slugKey}/_burrow/sql (see /_burrow/readme).` : ''
+      const hint = hasDatabase ? ` It has a SQLite database; use /${slugKey}/_burrow/sql.` : ''
       // Pages can read this public code, so it keeps the feature's former name.
       throw new DataError(404, `Dynamic data is not enabled for this deploy.${hint}`, 'PERSISTENCE_NOT_ENABLED')
     }

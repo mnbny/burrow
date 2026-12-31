@@ -516,7 +516,9 @@ function serve(req, res, urlPath, search) {
     file = path.join(file, 'index.html')
     stats = statOrNull(file)
   }
-  if (!stats?.isFile()) return end(res, 404, 'not found')
+  if (!stats?.isFile()) {
+    return end(res, 404, parts.includes('_burrow') ? 'not found; see /_burrow/readme' : 'not found')
+  }
 
   const extension = path.extname(file).toLowerCase()
   let contentType = MIME[extension] || 'application/octet-stream'
@@ -709,7 +711,9 @@ http
       }
       if (urlPath === '/_burrow/client.js') return serveSdk(req, res)
       if (urlPath === '/_burrow/readme') return serveReadme(req, res)
-      if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) return end(res, 404, 'not found')
+      if (urlPath === '/_burrow' || urlPath.startsWith('/_burrow/')) {
+        return end(res, 404, 'not found; see /_burrow/readme')
+      }
       // A proxy cache keyed by URL would skip the password and outlive the deploy.
       // Vary: * is needed because Nginx Proxy Manager ignores Cache-Control on assets.
       res.setHeader('Cache-Control', 'private, no-cache')
