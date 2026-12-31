@@ -1,3 +1,4 @@
+import ansis from 'ansis'
 import { defineCommand } from 'citty'
 import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
@@ -53,5 +54,12 @@ export default defineCommand({
     if (maintenance)
       await requestFromDeploy(args, 'pulled', { headers: { [MAINTENANCE_HEADER]: maintenance }, method: 'PUT' })
     console.log(args.file)
+    if (args.db && !maintenance) {
+      console.error(
+        ansis.yellow(
+          'If you plan to change this file and deploy it back, test the change on this copy first. Then run burrow maintenance on, pull again, apply the change to the new copy, and deploy that one. The server refuses a copy from before maintenance, because it can miss newer edits.',
+        ),
+      )
+    }
   },
 })

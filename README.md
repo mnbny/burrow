@@ -387,14 +387,19 @@ curl -u :launch-demo -H 'Content-Type: application/json' -d '{"sql":"UPDATE task
 
 `--replace` without `--db` updates the page and keeps the live database. For small changes, including schema changes, send SQL to the live database.
 
-To change the file itself, take the page offline first, so nobody saves something that the new file would lose. Then pull the live database and change that copy:
+To change the file itself, prepare and test the change on a pulled copy first. Then take the page offline, so nobody saves something that the new file would lose, and make the same change in a fresh copy:
 
 ```sh
+burrow pull ./test.sqlite --db --project burrow --slug launch
+# prepare and test the change on ./test.sqlite
+
 burrow maintenance on --project burrow --slug launch
 burrow pull ./live.sqlite --db --project burrow --slug launch
-# change ./live.sqlite
+# make the same change in ./live.sqlite
 burrow deploy ./dist --project burrow --slug launch --replace --db ./live.sqlite
 ```
+
+This keeps the page offline for seconds, however long the change takes to prepare.
 
 A file from your own machine doesn't have the edits that people made on the page. If you generate a newer one, add its new rows to the pulled copy instead of deploying it.
 
