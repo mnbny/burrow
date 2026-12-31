@@ -415,7 +415,9 @@ try {
   assert.equal((await cycle('SELECT status FROM tasks WHERE id = 1')).rows[0].status, 'live')
   assert.equal((await cycle('SELECT 1')).version, liveVersion, 'A new page keeps the database and its version')
 
-  const early = await pull('cycle')
+  const pullAdvice = file => runCli(host, ['pull', file, '--db', '--project', 'sqlite', '--slug', 'cycle'], 'stderr')
+  const early = path.join(temp, 'early.sqlite')
+  assert.match(await pullAdvice(early), /burrow maintenance on, pull again/)
   const replace = file => deploy(plain, 'cycle', '--replace', '--db', file)
   const refusal = /409.*burrow maintenance on.*burrow pull --db/
   await rejectsWith(replace(replacement), refusal, 'Replaced a live database without maintenance')
@@ -426,7 +428,7 @@ try {
   const unsaved = await manageDirectly('GET', 'cycle', 'db')
   await unsaved.arrayBuffer()
   await rejectsWith(replace(early), refusal, 'A pull that saved nothing unlocked the database')
-  await manage('pull', 'cycle', path.join(temp, 'ignored'), '--db')
+  assert.equal(await pullAdvice(path.join(temp, 'ignored')), '', 'Asked for another pull during maintenance')
   await manage('maintenance', 'cycle', 'off')
   await manage('maintenance', 'cycle', 'on')
   await rejectsWith(replace(replacement), refusal, 'An earlier maintenance still counted')

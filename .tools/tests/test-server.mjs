@@ -128,9 +128,9 @@ export function openTestServer(arg) {
   return arg === '--local' ? startLocalServer() : useContainer(arg)
 }
 
-export async function runCli(host, args) {
-  const { stdout } = await run(process.execPath, [cliPath, ...args], {
+export async function runCli(host, args, stream = 'stdout') {
+  const output = await run(process.execPath, [cliPath, ...args], {
     env: { ...process.env, BURROW_HOST: host, BURROW_TOKEN: token },
   })
-  return stdout.trim()
+  return output[stream].trim()
 }

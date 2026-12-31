@@ -271,6 +271,7 @@ try {
   assert.equal(await sdkHead.text(), '')
   const missingBurrow = await fetch(`${host}/_burrow/missing`)
   assert.equal(missingBurrow.status, 404)
+  assert.match(await missingBurrow.text(), /\/_burrow\/readme/)
   const helpLink = '</_burrow/readme>; rel="help"'
   assert.equal(missingBurrow.headers.get('link'), helpLink)
   console.log('ok: public SDK serves with permissive headers and ETag validation')
@@ -680,6 +681,16 @@ try {
     ).status,
     413,
   )
+  for (const [url, method, status, hint] of [
+    [`${betaApi}/tasks`, 'GET', 404, '/_burrow/readme'],
+    [`${betaApi}/collections/tasks`, 'PUT', 405, '/_burrow/readme'],
+    [`${betaUrl}reports/_burrow/data`, 'GET', 404, '/_burrow/readme'],
+    [`${betaUrl}_burrow/sql`, 'GET', 404, '/dynamic-data/beta/_burrow/data'],
+  ]) {
+    const response = await fetch(url, { method })
+    const answer = `${response.status} ${await response.text()}`
+    assert(answer.startsWith(status) && answer.includes(hint), `An agent that guesses ${method} ${url} gets ${answer}`)
+  }
   assert.equal((await fetch(`${betaApi}/collections/unknown`)).status, 404)
   assert.equal((await fetch(`${betaApi}/collections/tasks/missing`)).status, 404)
   assert.deepEqual(await (await fetch(betaApi)).json(), beforeRejections)
@@ -749,6 +760,7 @@ try {
   assert.equal(unauthHtmlAccept.headers.get('www-authenticate'), null)
   assert.match(unauthHtmlAccept.headers.get('content-type') || '', /application\/json/)
   assert.deepEqual(await unauthHtmlAccept.json(), { error: authErrorMessage, code: 'AUTH_REQUIRED' })
+  assert.equal((await fetch(`${secretUrl}_burrow/sql`)).status, 401, 'The SQL hint shows what a protected page has')
 
   const signInRes = await fetch(secretUrl, { headers: { accept: 'text/html' } })
   assert.equal(signInRes.status, 401)
