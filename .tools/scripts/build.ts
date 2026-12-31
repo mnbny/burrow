@@ -33,9 +33,9 @@ async function main() {
       platform: 'node',
       plugins: [
         {
-          name: 'viewer-assets',
+          name: 'embedded-assets',
           setup(builder) {
-            builder.onLoad({ filter: /(\.css|\.client\.mjs)$/ }, async ({ path }) => {
+            builder.onLoad({ filter: /(\.css|\.client\.mjs|\.worker\.mjs)$/ }, async ({ path }) => {
               const asset = await build({
                 ...(path.endsWith('.css')
                   ? {
@@ -50,12 +50,12 @@ async function main() {
                       },
                     }
                   : { entryPoints: [path] }),
+                ...(path.endsWith('.worker.mjs')
+                  ? { format: 'esm', platform: 'node', target: 'node24' }
+                  : { format: 'iife', platform: 'browser', target: 'es2022' }),
                 bundle: true,
-                format: 'iife',
                 loader: { '.woff2': 'dataurl' },
                 minify: true,
-                platform: 'browser',
-                target: 'es2022',
                 write: false,
               })
               const [output] = asset.outputFiles
