@@ -55,7 +55,12 @@ export default tseslint.config(
   },
 
   {
-    files: ['server/**/*.client.mjs', '.tools/tests/viewer.mjs', '.tools/tests/dynamic-data.mjs'],
+    files: [
+      'server/**/*.client.mjs',
+      '.tools/tests/viewer.mjs',
+      '.tools/tests/dynamic-data.mjs',
+      '.tools/tests/sqlite.mjs',
+    ],
     languageOptions: { globals: { ...globals.browser } },
   },
 
