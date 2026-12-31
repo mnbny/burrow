@@ -45,6 +45,8 @@ New deploys last 30 days by default. If you still need the site, ask for a fresh
 
 Some pages need to change after you deploy them, like a report where people check off tasks or a form that collects answers. Ask your agent to add [dynamic data](#dynamic-data). Burrow saves the changes with the deploy and shares them with everyone who can open the page. There's no database or backend to set up. Agents can read and update the data directly too, even behind a password.
 
+A report with a lot of data can bring its own [SQLite database](#sqlite-databases) instead. Deploy the page and the database file together, and the page reads and changes it with SQL.
+
 ## CLI
 
 Needs Node.js 22 or later and `tar`. Run the CLI through an exact npm version:
@@ -88,7 +90,8 @@ Everything serves from one domain as `/{project}/{slug}/`.
 | `--project` | ✔ | First URL path segment. |
 | `--slug` |  | Second URL path segment. Default: a random UUID. |
 | `--replace` |  | Replace all files at `--slug`, or create it if absent. Requires `--slug`. |
-| `--reset-data` | — | Discard saved data and initialize from the new HTML. Requires `--replace`. |
+| `--reset-data` | — | Discard saved JSON data and initialize from the new HTML. Requires `--replace`. |
+| `--db` | — | SQLite file that the page can use. See [SQLite databases](#sqlite-databases). |
 | `--password` | — | Password required to view this deploy. Preserved on replacement when omitted. |
 | `--expires` |  | Days from this deploy until deletion. `0` keeps it forever. Default: 30 for a new deploy; the existing expiration date stays unchanged on replacement when omitted. |
 | `--host` | ✔\* | Server URL. |
@@ -106,7 +109,7 @@ Scripts and agents can instead send the password with each request using HTTP Ba
 curl -u :launch-demo https://static.example.com/burrow/launch/
 ```
 
-Existing protected deploys keep their current password. Upgrade the server before using `--password`; older servers reject it.
+Existing protected deploys keep their current password. Upgrade the server before the CLI. A server that is too old for `--password` or `--db` refuses the deploy.
 
 ```sh
 # password-protected, gone in 7 days
@@ -130,7 +133,39 @@ When you omit a password, replacement preserves the existing one. Supply `--pass
 
 For a deploy that already uses [dynamic data](#dynamic-data), `--replace` keeps saved data and ignores new embedded defaults. Adding, removing, or changing collection/singleton declarations, or removing the config, requires `--replace --reset-data`; otherwise the live deploy stays unchanged. Declaration order and record fields do not count as contract changes. The reset flag also works when declarations are unchanged.
 
-When a replacement publishes over saved data, the server keeps the previous data as a backup in `.data.json.backups/` inside the deploy's folder. Backups are never served and are deleted when the deploy expires. There is no restore command: to recover, replace the deploy's `.data.json` with a backup on the server.
+### burrow backups
+
+Lists the backups of a deploy's saved data, newest first. The server makes one on every `--replace`, for both JSON data and a database, so you don't need to save a copy first. Backups are deleted with the deploy.
+
+```sh
+burrow backups --project burrow --slug launch
+```
+
+### burrow pull
+
+Downloads a deploy's saved data to a file. It needs the deploy token, not the deploy's password.
+
+```sh
+burrow pull data.json --project burrow --slug launch
+burrow pull live.sqlite --db --project burrow --slug launch
+burrow pull old.json --backup 2026-12-30T18-04-11.204Z-replace-1a2b3c4d.json --project burrow --slug launch
+```
+
+| Flag       | Description                                                       |
+| ---------- | ----------------------------------------------------------------- |
+| `--db`     | Download the SQLite database instead of the JSON data.            |
+| `--backup` | Download this backup instead. Takes a name from `burrow backups`. |
+| `--force`  | Overwrite the file if it exists.                                  |
+
+There is no restore command. To recover JSON data, write the old records back through the [data API](#access-and-limits). To recover a database, [replace it](#replacing-the-database) with the backup.
+
+### burrow maintenance
+
+`burrow maintenance on` shows visitors a notice instead of the page. Its files and data refuse every request, and calls from pages that are already open reject with the code `MAINTENANCE`. `burrow pull` and `burrow backups` still work. `burrow maintenance off` brings the page back, and so does the next successful deploy to that slug.
+
+```sh
+burrow maintenance on --project burrow --slug launch
+```
 
 ### burrow readme
 
@@ -155,7 +190,7 @@ Markdown previews sanitize embedded HTML and leave the uploaded file unchanged.
 
 ## Dynamic data
 
-Add a `burrow-config` JSON block to one root HTML file and load the client from your Burrow instance. Collections hold lists of JSON records; singletons hold one object. This example saves a task's status:
+Add a `burrow-config` JSON block to one root HTML file and load the client from your Burrow instance. Collections hold lists of JSON records; singletons hold one object. For more than a few megabytes, or data you want to query, use a [SQLite database](#sqlite-databases). This example saves a task's status:
 
 ```html
 <!doctype html>
@@ -244,6 +279,7 @@ Rejections carry a `status` and a `code`. Invalid input rejects with status 400.
 | `DUPLICATE_ID` | 409 | `create` used an existing ID. |
 | `BODY_TOO_LARGE` | 413 | The write request exceeds 256 KiB. |
 | `STORE_TOO_LARGE` | 413 | The write would push saved data past 5 MiB. |
+| `MAINTENANCE` | 503 | The deploy is in [maintenance](#burrow-maintenance). |
 
 ### Access and limits
 
@@ -267,6 +303,130 @@ curl -u :launch-demo -X PATCH -H 'Content-Type: application/json' -d '{"done":tr
 
 Limits apply when hosted: 256 KiB per write request, and 5 MiB of saved data per deploy, checked at deploy and on every write. Records, singletons, and patches nest up to 100 levels in both modes. The root folder name `_burrow` is reserved, even on static deploys.
 
+## SQLite databases
+
+Deploy a SQLite file with `--db`, and the page can read and change it with SQL through `/_burrow/client.js`:
+
+```sh
+burrow deploy ./dist --project burrow --slug launch --db ./launch.sqlite --password launch-demo
+```
+
+```html
+<!doctype html>
+<title>Launch checklist</title>
+<ul id="tasks"></ul>
+<p id="error" role="alert"></p>
+<script src="/_burrow/client.js"></script>
+<script>
+  const showError = error => {
+    document.getElementById('error').textContent = error.message
+  }
+  let version
+
+  async function load() {
+    const result = await burrow.sql('SELECT id, title, done FROM tasks ORDER BY id')
+    version = result.version
+    document.getElementById('tasks').replaceChildren(
+      ...result.rows.map(task => {
+        const button = document.createElement('button')
+        button.textContent = `${task.title}: ${task.done ? 'done' : 'open'}`
+        button.onclick = () => toggle(task).catch(showError)
+        const item = document.createElement('li')
+        item.append(button)
+        return item
+      }),
+    )
+  }
+
+  async function toggle(task) {
+    // "AND done = ?" keeps this click from undoing a change that someone else made first.
+    const update = 'UPDATE tasks SET done = ? WHERE id = ? AND done = ?'
+    const { changes } = await burrow.sql(update, [!task.done, task.id, task.done])
+    await load()
+    if (!changes) throw new Error('Someone else changed that task first.')
+  }
+
+  async function poll() {
+    if ((await burrow.sqlVersion()) !== version) await load()
+  }
+
+  load().catch(showError)
+  setInterval(() => poll().catch(showError), 5000)
+</script>
+```
+
+Burrow never runs your code on the server, so the page sends its own SQL. Keep the database file outside the deployed directory. A deploy can use dynamic data and a database at the same time.
+
+These calls only work on a deployed page. To try one first, deploy it to a spare slug with `--expires 1`.
+
+### Queries
+
+| Call | Behavior |
+| --- | --- |
+| `burrow.sql(sql, params)` | Runs one statement. Resolves to `{ rows, changes, version }`. |
+| `burrow.sql([{ sql, params }])` | Runs a list of statements as one transaction, so all of them are saved or none. Resolves to `{ results, version }`, where `results` holds `{ rows, changes }` for each statement. |
+| `burrow.sqlVersion()` | Resolves to the current `version` without running a query. |
+
+`params` is an array for `?` placeholders or an object for `:name` placeholders. Values can be strings, numbers, booleans (saved as `1` and `0`), or `null`.
+
+`rows` is a list of objects. A write returns rows only with `RETURNING`. `changes` counts the rows that the statement itself inserted, updated, or deleted, without triggers or cascades. `version` is an id that changes whenever the database does. It can also change without a new edit, for example when the server restarts.
+
+SQL can change the schema and use triggers, views, and full-text search. Foreign keys are enforced. `BEGIN`, `COMMIT`, `ATTACH`, `VACUUM`, and most `PRAGMA`s are refused; `table_list`, `table_info`, `index_list`, `foreign_key_list`, and `user_version` work.
+
+JSON can't carry some values. Select a BLOB with `hex(column)` and write it with `unhex(?)`. Select an integer beyond ±9007199254740991 with `CAST(column AS TEXT)` and send it as a string. Give every result column its own name.
+
+A page's `burrow.sql` calls run one at a time, in order. To load faster, send several statements in one call. In [local mode](#local-and-hosted) the calls reject with the code `HOSTED_ONLY`.
+
+Scripts and agents use the same endpoint, `/{project}/{slug}/_burrow/sql`. `POST` takes `{"sql": "...", "params": [...]}` or `{"statements": [...]}`, and `GET` returns the `version`:
+
+```sh
+curl -u :launch-demo -H 'Content-Type: application/json' -d '{"sql":"UPDATE tasks SET done = ? WHERE id = ?","params":[true,3]}' https://static.example.com/burrow/launch/_burrow/sql
+```
+
+### Replacing the database
+
+`--replace` without `--db` updates the page and keeps the live database. For small changes, including schema changes, send SQL to the live database.
+
+To change the file itself, take the page offline first, so nobody saves something that the new file would lose. Then pull the live database and change that copy:
+
+```sh
+burrow maintenance on --project burrow --slug launch
+burrow pull ./live.sqlite --db --project burrow --slug launch
+# change ./live.sqlite
+burrow deploy ./dist --project burrow --slug launch --replace --db ./live.sqlite
+```
+
+A file from your own machine doesn't have the edits that people made on the page. If you generate a newer one, add its new rows to the pulled copy instead of deploying it.
+
+Once a deploy has a database, the server refuses a new one until maintenance is on and the live one was pulled after that. The deploy ends maintenance and keeps the previous database as a [backup](#burrow-backups). To go back to a backup, pull it as well and deploy that file.
+
+### Database access and limits
+
+The deploy's password also protects its database. Everyone who can open the page can run any SQL, so they can read, change, and delete all of it. Leave out anything viewers shouldn't see, and set a password. Browser sessions work as they do for [dynamic data](#access-and-limits).
+
+| Limit | Value |
+| --- | --- |
+| Database | 50 MB |
+| Request | 1 MB of JSON, 5 seconds, 512 MB of memory |
+| Result | 10 MB |
+| Running at once | One query per deploy, two per server. Others wait up to 5 seconds. A server takes 32 query requests at a time. |
+
+The database must not be in WAL mode. Run `PRAGMA journal_mode=DELETE` on the file before you deploy it.
+
+Rejections carry a `status` and a `code`, and nothing from that request is saved. If the connection drops before an answer arrives, the change may have been saved, so check before you send it again. The [codes for dynamic data](#saving-and-rendering) also apply.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `SQL_ERROR` | 400 | SQLite or Burrow refused the statement. The message says why. |
+| `SQL_CONSTRAINT` | 409 | A unique, foreign key, not null, check, or strict type rule failed. |
+| `DATABASE_NOT_FOUND` | 404 | The deploy has no database. |
+| `DATABASE_CHANGED` | 409 | The database was replaced, or maintenance started, before the change was saved. |
+| `RESULT_TOO_LARGE`, `DATABASE_TOO_LARGE`, `SQL_OUT_OF_MEMORY` | 413 | The query passed a limit above. |
+| `SQL_TIMEOUT` | 504 | The query ran for more than 5 seconds. |
+| `SQL_BUSY` | 503 | Too many queries are waiting. Try again. |
+| `DATABASE_CORRUPT` | 500 | The stored file is damaged. Replace it with a backup. |
+| `MAINTENANCE` | 503 | The deploy is in [maintenance](#burrow-maintenance). |
+
 ## Server
 
 One container. Run it behind your reverse proxy, which owns the domain and TLS. Allow request bodies at least as large as the upload cap in the proxy.
@@ -279,7 +439,7 @@ This server requires Burrow CLI 0.1.0 or newer. If a deploy reports an incompati
 docker compose up -d
 ```
 
-The container fixes the data path's ownership at start and then drops to an unprivileged user (uid 1000).
+The container fixes the data path's ownership at start and then drops to an unprivileged user (uid 1000). If you limit its memory, leave room for two database queries at 512 MB each, plus the server itself.
 
 The compose file pulls the published image and reads these from the environment or a `.env` file beside it:
 
@@ -289,13 +449,13 @@ The compose file pulls the published image and reads these from the environment 
 | `IMAGE_VERSION` | Image tag. Pin a release version or `<commit>` tag to roll back. Default: `latest`. |
 | `DEPLOY_TOKENS` | Comma-separated tokens that may deploy. |
 | `MAX_BODY_MB` | Upload cap in MB; extracted content caps at 10x. Default `50`. |
-| `HIDE_FOOTER` | Set to `1` to remove the Moon Bunny footer from the Markdown viewer and sign-in page. Shown by default. |
+| `HIDE_FOOTER` | Set to `1` to remove the Moon Bunny footer from the Markdown viewer, sign-in page, and maintenance page. Shown by default. |
 | `DATA_PATH` | Host path for the deployed content. Default `./data`. |
 | `PORT` | Published HTTP port. Default `8080`. |
 
 ## Development
 
-- Node.js 22 or later and pnpm 11.
+- Node.js 24 or later and pnpm 11.
 - `pnpm install`, then `node cli/setup.mjs --dev` to run your working copy as `burrow`.
 - `pnpm validate` formats, lints, typechecks, and rebuilds the committed `*.bundle.mjs` files. They are generated; never edit them.
 - The server source imports browser assets that require this build. Run the generated server bundle, not `server/server.mjs` directly.
