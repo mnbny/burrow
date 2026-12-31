@@ -1,74 +1,27 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
-import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
 import { chromium } from 'playwright'
 
 import manifest from '../../package.json' with { type: 'json' }
-
-const [arg] = process.argv.slice(2)
-assert(arg, 'Pass the test server URL or --local.')
+import { openTestServer, runCli, token } from './test-server.mjs'
 
 const run = promisify(execFile)
-const cliPath = fileURLToPath(new URL('../../cli/burrow.mjs', import.meta.url))
-const serverBundle = fileURLToPath(new URL('../../server/server.bundle.mjs', import.meta.url))
-const composePath = fileURLToPath(new URL('./compose.yml', import.meta.url))
-const token = 'test-token'
-
-const isLocal = arg === '--local'
-
-async function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => resolve(port))
-    })
-    server.on('error', reject)
-  })
-}
-
-async function waitReady(baseUrl) {
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const response = await fetch(`${baseUrl}/`).catch(() => null)
-    if (response) {
-      await response.body?.cancel()
-      if (response.status === 404) return
-    }
-    await delay(100)
-  }
-  assert.fail(`Server at ${baseUrl} never became ready`)
-}
-
-let host = arg
-let localDataDir = null
-let localChild = null
-
-async function startLocalServer(port) {
-  localChild = spawn(process.execPath, [serverBundle], {
-    env: { ...process.env, DATA_DIR: localDataDir, DEPLOY_TOKENS: token, PORT: String(port) },
-    stdio: 'ignore',
-  })
-  await waitReady(host)
-}
-
-async function stopLocalServer() {
-  if (!localChild) return
-  const child = localChild
-  localChild = null
-  if (child.exitCode === null) {
-    child.kill('SIGTERM')
-    await new Promise(resolve => child.once('exit', resolve))
-  }
-}
+const server = await openTestServer(process.argv[2])
+const {
+  host,
+  listDir: listContainerDir,
+  readText: readContainerFile,
+  restart: restartServer,
+  writeText: writeContainerFile,
+} = server
 
 // Shared probe run inside the app container in Docker (to bypass nginx request
 // buffering) and as a child process locally so both modes exercise the same
@@ -138,95 +91,17 @@ const timer = setInterval(() => {
 }, 20)
 `
 
-let restartServer
-let writeContainerFile
-let readContainerFile
-let listContainerDir
-
-if (isLocal) {
-  localDataDir = await mkdtemp(path.join(tmpdir(), 'burrow-dynamic-data-data-'))
-  const port = await freePort()
-  host = `http://127.0.0.1:${port}`
-  await startLocalServer(port)
-  restartServer = async () => {
-    await stopLocalServer()
-    await startLocalServer(port)
-  }
-  writeContainerFile = (relPath, content) => writeFile(path.join(localDataDir, relPath), content)
-  readContainerFile = relPath => readFile(path.join(localDataDir, relPath), 'utf8')
-  listContainerDir = async relPath => {
-    try {
-      return (await readdir(path.join(localDataDir, relPath))).sort()
-    } catch (error) {
-      if (error.code === 'ENOENT') return null
-      throw error
-    }
-  }
-} else {
-  restartServer = async () => {
-    await run('docker', ['compose', '-f', composePath, 'restart', 'app'])
-    await waitReady(host)
-  }
-  writeContainerFile = async (relPath, content) => {
-    await run('docker', [
-      'compose',
-      '-f',
-      composePath,
-      'exec',
-      '-T',
-      'app',
-      'node',
-      '-e',
-      'require("node:fs").writeFileSync(process.argv[1], process.argv[2])',
-      `/data/${relPath}`,
-      content,
-    ])
-  }
-  readContainerFile = async relPath => {
-    const { stdout } = await run('docker', [
-      'compose',
-      '-f',
-      composePath,
-      'exec',
-      '-T',
-      'app',
-      'cat',
-      `/data/${relPath}`,
-    ])
-    return stdout
-  }
-  listContainerDir = async relPath => {
-    const { stdout } = await run('docker', [
-      'compose',
-      '-f',
-      composePath,
-      'exec',
-      '-T',
-      'app',
-      'node',
-      '-e',
-      'const fs = require("node:fs"); try { console.log(JSON.stringify(fs.readdirSync(process.argv[1]).sort())) } catch (e) { if (e.code === "ENOENT") console.log("null"); else throw e }',
-      `/data/${relPath}`,
-    ])
-    return JSON.parse(stdout)
-  }
-}
-
 async function startInFlightReplace(slugPath, archive) {
   const probeArgs = [
     '-e',
     HALF_REPLACE_PROBE,
-    `${isLocal ? host : 'http://127.0.0.1:8080'}/_deploy/${slugPath}`,
-    isLocal ? path.join(localDataDir, '.staging') : '/data/.staging',
+    `${server.appHost}/_deploy/${slugPath}`,
+    `${server.dataDir}/.staging`,
     token,
     manifest.version,
     archive.toString('base64'),
   ]
-  const child = isLocal
-    ? spawn(process.execPath, probeArgs, { stdio: ['pipe', 'pipe', 'pipe'] })
-    : spawn('docker', ['compose', '-f', composePath, 'exec', '-T', 'app', 'node', ...probeArgs], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
+  const child = server.spawnNode(probeArgs)
   let stdout = ''
   let stderr = ''
   let resolveStaged
@@ -271,12 +146,7 @@ async function startInFlightReplace(slugPath, archive) {
   }
 }
 
-const cli = async (target, args) => {
-  const { stdout } = await run(process.execPath, [cliPath, 'deploy', target, '--project', 'dynamic-data', ...args], {
-    env: { ...process.env, BURROW_HOST: host, BURROW_TOKEN: token },
-  })
-  return stdout.trim()
-}
+const cli = (target, args) => runCli(host, ['deploy', target, '--project', 'dynamic-data', ...args])
 
 function buildReportHtml(config, versionLabel = 'v1') {
   const json = JSON.stringify(config).replace(/<\/script/gi, '<\\/script')
@@ -1210,6 +1080,53 @@ try {
   assert.deepEqual(await listContainerDir('dynamic-data/corrupt-check/.data.json.backups'), corruptBackups2)
   console.log('ok: contract conflict protection, --reset-data lifecycle, corrupt store handling, and data backups')
 
+  const savedDataCli = (command, ...args) => runCli(host, [command, ...args, '--project', 'dynamic-data'])
+  const serverBackups = await listContainerDir('dynamic-data/alpha/.data.json.backups')
+  const listedBackups = (await savedDataCli('backups', '--slug', 'alpha')).split('\n').map(line => line.split('  '))
+  assert(serverBackups.length > 1)
+  assert.deepEqual(
+    listedBackups.map(([name]) => name),
+    serverBackups.toReversed(),
+    'Backups are listed newest first',
+  )
+  assert.match(listedBackups[0][1], /^\d+\.\d KB$/)
+  assert.equal(await savedDataCli('backups', '--slug', 'single-report'), '')
+
+  const pulledFile = path.join(temp, 'pulled.json')
+  assert.equal(await savedDataCli('pull', pulledFile, '--slug', 'alpha'), pulledFile)
+  assert.equal(await readFile(pulledFile, 'utf8'), await readContainerFile('dynamic-data/alpha/.data.json'))
+  await assert.rejects(savedDataCli('pull', pulledFile, '--slug', 'alpha', '--backup', serverBackups[0]), err =>
+    /already exists/.test(err.stderr),
+  )
+  assert.equal(await readFile(pulledFile, 'utf8'), await readContainerFile('dynamic-data/alpha/.data.json'))
+  await savedDataCli('pull', pulledFile, '--slug', 'alpha', '--backup', serverBackups[0], '--force')
+  assert.equal(
+    await readFile(pulledFile, 'utf8'),
+    await readContainerFile(`dynamic-data/alpha/.data.json.backups/${serverBackups[0]}`),
+  )
+  // The deploy token is enough, even when the page needs a password.
+  await savedDataCli('pull', pulledFile, '--slug', 'secret', '--force')
+  assert.equal(await readFile(pulledFile, 'utf8'), await readContainerFile('dynamic-data/secret/.data.json'))
+
+  const refusedFile = path.join(temp, 'refused.json')
+  for (const [args, message] of [
+    [['--slug', 'alpha', '--backup', 'missing.json'], /no backup named missing\.json/],
+    [['--slug', 'alpha', '--backup', '../.meta.json'], /404.*not found/],
+    [['--slug', 'alpha', '--backup', ''], /404.*not found/],
+    [['--slug', 'alpha', '--token', 'wrong'], /401.*bad token/],
+    [['--slug', 'corrupt-check'], /this deploy has no JSON data/],
+    [['--slug', 'never-deployed'], /deploy not found/],
+  ]) {
+    await assert.rejects(savedDataCli('pull', refusedFile, ...args), err => message.test(err.stderr), args.join(' '))
+  }
+  await assert.rejects(readFile(refusedFile), { code: 'ENOENT' })
+  const backupsResponse = await fetch(`${host}/_deploy/dynamic-data/alpha/backups`, {
+    headers: { authorization: `Bearer ${token}` },
+  })
+  assert.equal(backupsResponse.status, 200)
+  assert.equal(backupsResponse.headers.get('vary'), '*')
+  console.log('ok: a deploy token lists backups and downloads saved data, and nothing else can')
+
   const failCtx = await browser.newContext()
   const failPage = await failCtx.newPage()
   await failPage.route('**/_burrow/data', route =>
@@ -1312,7 +1229,6 @@ try {
   console.log('ok: expiry removes saved data and data requests never recreate expired deploys')
 } finally {
   await browser.close()
-  await stopLocalServer()
-  if (localDataDir) await rm(localDataDir, { recursive: true, force: true })
+  await server.close()
   await rm(temp, { recursive: true, force: true })
 }
