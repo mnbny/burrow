@@ -58,13 +58,13 @@ A few weeks in, you lose track of what you've put up. Ask your agent what's on y
 Needs Node.js 22 or later and `tar`. Run the CLI through an exact npm version:
 
 ```sh
-npx --yes @mnbny/burrow@0.3.1 readme
+npx --yes @mnbny/burrow@0.4.0 readme
 ```
 
 Working with an agent? Give it this prompt:
 
 ```text
-Run npx --yes @mnbny/burrow@0.3.1 readme and help me set up Burrow.
+Run npx --yes @mnbny/burrow@0.4.0 readme and help me set up Burrow.
 ```
 
 Once your [server](#server) is running, configure its URL and a deploy token:
@@ -72,10 +72,10 @@ Once your [server](#server) is running, configure its URL and a deploy token:
 ```sh
 export BURROW_HOST=https://static.example.com
 export BURROW_TOKEN=your-deploy-token
-npx --yes @mnbny/burrow@0.3.1 deploy ./dist --project burrow --slug launch
+npx --yes @mnbny/burrow@0.4.0 deploy ./dist --project burrow --slug launch
 ```
 
-The examples below use `burrow` as shorthand for `npx --yes @mnbny/burrow@0.3.1`.
+The examples below use `burrow` as shorthand for `npx --yes @mnbny/burrow@0.4.0`.
 
 To run from a checkout, link the bundled CLI and put `~/.local/bin` on your `PATH`:
 
