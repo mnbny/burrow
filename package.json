@@ -1,7 +1,25 @@
 {
   "name": "@mnbny/burrow",
   "version": "0.4.0",
-  "description": "Self-hosted static hosting with a deploy CLI",
+  "description": "Self-hosted static site hosting with a deploy CLI for you and your coding agents",
+  "keywords": [
+    "self-hosted",
+    "static-site-hosting",
+    "static-hosting",
+    "static-site",
+    "deployment",
+    "cli",
+    "docker",
+    "homelab",
+    "ai-agents",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "developer-tools",
+    "password-protection",
+    "markdown",
+    "sqlite"
+  ],
   "homepage": "https://github.com/mnbny/burrow#readme",
   "bugs": {
     "url": "https://github.com/mnbny/burrow/issues"
