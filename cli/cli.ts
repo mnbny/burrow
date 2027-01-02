@@ -3,6 +3,8 @@ import { defineCommand, runMain } from 'citty'
 import manifest from '../package.json' with { type: 'json' }
 import backups from './commands/backups.ts'
 import deploy from './commands/deploy.ts'
+import info from './commands/info.ts'
+import list from './commands/list.ts'
 import maintenance from './commands/maintenance.ts'
 import pull from './commands/pull.ts'
 import readme from './commands/readme.ts'
@@ -17,7 +19,7 @@ const main = defineCommand({
     description: 'Deploy static sites and files to Burrow',
     version: manifest.version,
   },
-  subCommands: { deploy, backups, pull, maintenance, readme },
+  subCommands: { deploy, list, info, backups, pull, maintenance, readme },
 })
 
 await runMain(main)

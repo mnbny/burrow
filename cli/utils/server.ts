@@ -21,7 +21,7 @@ type ExistingDeployArgs = ServerArgs & {
   slug: string
 }
 
-type DeployRequest = {
+type ManagementRequest = {
   headers?: Record<string, string>
   method?: 'DELETE' | 'PUT'
 }
@@ -39,19 +39,27 @@ export function resolveServer(args: ServerArgs) {
   return { host: host.replace(/\/$/, ''), token }
 }
 
-/** Reads or changes something that belongs to an existing deploy. Exits with the server's message if it refuses. */
-export async function requestFromDeploy(args: ExistingDeployArgs, resource: string, options?: DeployRequest) {
-  const { project, slug } = args
+/** Sends a request that needs the deploy token. Exits with the server's message if it refuses. */
+export async function requestFromServer(args: ServerArgs, path: string, options?: ManagementRequest) {
   const { headers, method = 'GET' } = options ?? {}
   const { host, token } = resolveServer(args)
-  const url = `${host}/_deploy/${encodeURIComponent(project)}/${encodeURIComponent(slug)}/${resource}`
+  const url = `${host}/_deploy${path}`
   try {
     const response = await fetch(url, { headers: { ...headers, authorization: `Bearer ${token}` }, method })
     // A dropped connection rejects here, so callers only ever get a complete body.
     const body = Buffer.from(await response.arrayBuffer())
     if (response.ok) return { body, headers: response.headers }
-    fail(`Request failed (${response.status}): ${body.toString().trim()}`)
+    const message = body.toString().trim()
+    // A server without this route has nothing more specific to say.
+    const hint = message === 'not found' ? '. The server may be too old for this command.' : ''
+    fail(`Request failed (${response.status}): ${message}${hint}`)
   } catch (error) {
     fail(`Could not reach ${url}: ${(error as Error).message}`)
   }
+}
+
+/** Reads or changes something that belongs to an existing deploy. Exits with the server's message if it refuses. */
+export function requestFromDeploy(args: ExistingDeployArgs, resource: string, options?: ManagementRequest) {
+  const { project, slug } = args
+  return requestFromServer(args, `/${encodeURIComponent(project)}/${encodeURIComponent(slug)}/${resource}`, options)
 }
