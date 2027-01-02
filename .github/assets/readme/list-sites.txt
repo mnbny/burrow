@@ -1,0 +1,18 @@
+you  What do I have on Burrow right now?
+
+agent  › burrow list
+
+       Two sites:
+
+       Launch plan: https://static.example.com/burrow/launch/
+       Has a password and stays online for good.
+
+       Coverage report: https://static.example.com/ci/pr-123/
+       Public. Gone on January 8.
+
+you  Does the launch plan save anything?
+
+agent  › burrow info --project burrow --slug launch
+
+       Yes, the changes people make on the page:
+       https://static.example.com/burrow/launch/_burrow/data

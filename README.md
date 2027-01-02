@@ -47,6 +47,12 @@ Some pages need to change after you deploy them, like a report where people chec
 
 A report with a lot of data can bring its own [SQLite database](#sqlite-databases) instead. Deploy the page and the database file together, and the page reads and changes it with SQL.
 
+### See what's online
+
+A few weeks in, you lose track of what you've put up. Ask your agent what's on your server, when each site expires, and whether it saves any data.
+
+<img src=".github/assets/readme/list-sites.jpg" alt="you: What do I have on Burrow right now? agent: runs burrow list and reports two sites. Launch plan at https://static.example.com/burrow/launch/ has a password and stays online for good. Coverage report at https://static.example.com/ci/pr-123/ is public and gone on January 8. you: Does the launch plan save anything? agent: runs burrow info --project burrow --slug launch and answers yes, the changes people make on the page, at https://static.example.com/burrow/launch/_burrow/data.">
+
 ## CLI
 
 Needs Node.js 22 or later and `tar`. Run the CLI through an exact npm version:
@@ -132,6 +138,40 @@ When you omit `--expires`, replacement preserves the existing expiration date; p
 When you omit a password, replacement preserves the existing one. Supply `--password` to change it. Empty passwords, line breaks, and trailing spaces or tabs are rejected. Content updates retain existing viewer sessions unless the password changes.
 
 For a deploy that already uses [dynamic data](#dynamic-data), `--replace` keeps saved data and ignores new embedded defaults. Adding, removing, or changing collection/singleton declarations, or removing the config, requires `--replace --reset-data`; otherwise the live deploy stays unchanged. Declaration order and record fields do not count as contract changes. The reset flag also works when declarations are unchanged.
+
+### burrow list
+
+Lists every deploy on the server, newest first. It needs the deploy token.
+
+```text
+URL                                        TITLE            DEPLOYED    EXPIRES     PASSWORD  DATA
+https://static.example.com/ci/pr-123/      Coverage report  2027-01-01  2027-01-08  no        -
+https://static.example.com/burrow/launch/  Launch plan      2026-12-20  never       yes       JSON, SQL
+```
+
+The title comes from the page's HTML. A single file without one shows its name. `DATA` says what the deploy saves: [JSON](#dynamic-data), a [SQLite database](#sqlite-databases), or both. A deploy in [maintenance](#burrow-maintenance) says so at the end of its line.
+
+### burrow info
+
+Shows one deploy, with links to its data and its number of [backups](#burrow-backups).
+
+```sh
+burrow info --project burrow --slug launch
+```
+
+```text
+URL          https://static.example.com/burrow/launch/
+Title        Launch plan
+Deployed     2026-12-20
+Expires      never
+Password     yes
+Maintenance  off
+JSON data    https://static.example.com/burrow/launch/_burrow/data (0.9 KB)
+SQL          https://static.example.com/burrow/launch/_burrow/sql (2.1 MB)
+Backups      4
+```
+
+The JSON link opens the saved data. If the page has a password, sign in there first. The SQL link is for [queries](#queries), so a browser only shows the database version. Neither command shows the password.
 
 ### burrow backups
 
