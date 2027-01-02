@@ -2,12 +2,12 @@
 <p align="center">A temporary home for static sites.</p>
 
 <p align="center">
-  <img width="240" height="240" alt="image" src="https://github.com/user-attachments/assets/51d56bc8-7667-4de2-9b37-b563ca9cb270" />
+  <img width="240" height="240" alt="Burrow artwork" src="https://github.com/user-attachments/assets/51d56bc8-7667-4de2-9b37-b563ca9cb270" />
 </p>
 
 I wanted a simple way to share the sites my agents build. Something I could put online without giving every throwaway project a permanent home.
 
-Burrow is a small static host you run on your own server. Its CLI uploads a site or any other static files and gives you a URL. Deploys expire after 30 days by default. You choose how long they stay.
+Burrow is a small self-hosted server for static sites. Its CLI uploads a site or any other static files and gives you a URL. Deploys expire after 30 days by default. You choose how long they stay.
 
 ### Deploy with Burrow
 
