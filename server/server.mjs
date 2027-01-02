@@ -6,6 +6,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { pipeline } from 'node:stream'
 import zlib from 'node:zlib'
+import { parse } from 'parse5'
 import { lt, valid } from 'semver'
 
 import readme from '../README.md'
@@ -18,7 +19,7 @@ import styles from './components/page.css'
 import { handleDataRequest, prepareDeployStore, serveSdk } from './dynamic-data.mjs'
 import { DataError } from './dynamic-data-core.mjs'
 import { acceptUploadedDatabase, forgetDatabase, handleSqlRequest, prepareDeployDatabase } from './sql.mjs'
-import { isScopedBurrowPath, sendError } from './utils/api.mjs'
+import { isScopedBurrowPath, sendError, sendJson } from './utils/api.mjs'
 import {
   backupPath,
   DATA_FILE,
@@ -426,6 +427,74 @@ function confirmPull(req, res, slugDir) {
   end(res, 200, 'pull confirmed')
 }
 
+function readTitle(file) {
+  // A page can hold megabytes of data, and its title is near the top.
+  const start = Buffer.alloc(256 * 1024)
+  const fd = fs.openSync(file, 'r')
+  let length
+  try {
+    length = fs.readSync(fd, start)
+  } finally {
+    fs.closeSync(fd)
+  }
+  // Unlike toString, this removes a byte order mark, which would push the title out of the head.
+  const text = new TextDecoder().decode(start.subarray(0, length))
+  const end = text.search(/<\/title/i)
+  if (end === -1) return undefined
+  // Parsing stops at the title, because a page body can take seconds and a lot of memory.
+  const html = parse(text.slice(0, end)).childNodes.find(node => node.tagName === 'html')
+  const head = html.childNodes.find(node => node.tagName === 'head')
+  const title = head.childNodes.find(node => node.tagName === 'title')
+  return title?.childNodes[0]?.value.trim()
+}
+
+function describeDeploy(project, slug) {
+  const slugDir = path.join(ROOT, project, slug)
+  const { deployedAt, expiresAt, maintenance, password } = readMeta(slugDir)
+  const files = fs
+    .readdirSync(slugDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith('.'))
+    .map(entry => entry.name)
+    .sort()
+  // Without an index page, the slug root answers 404, so the link must name a file.
+  const page = files.includes('index.html')
+    ? 'index.html'
+    : (files.find(name => /\.(html|md|markdown)$/i.test(name)) ?? files[0] ?? '')
+  const title = (/\.html$/i.test(page) && readTitle(path.join(slugDir, page))) || page
+  return {
+    project,
+    slug,
+    file: page === 'index.html' ? '' : page,
+    // The CLI prints this, and these characters can change what a terminal shows.
+    title: title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' '),
+    deployedAt,
+    expiresAt,
+    hasPassword: Boolean(password),
+    isInMaintenance: Boolean(maintenance),
+    dataSize: statOrNull(path.join(slugDir, DATA_FILE))?.size ?? null,
+    databaseSize: statOrNull(path.join(slugDir, DATABASE_FILE))?.size ?? null,
+  }
+}
+
+async function listDeploys(req, res) {
+  if (!hasDeployToken(req)) return end(res, 401, 'bad token')
+  if (req.method !== 'GET') return end(res, 405, 'method not allowed')
+
+  const deploys = []
+  // Asynchronous, so other requests can run between two deploys.
+  for await (const file of fs.promises.glob(`*/*/${META_FILE}`, { cwd: ROOT })) {
+    const [project, slug] = file.split(path.sep)
+    try {
+      deploys.push(describeDeploy(project, slug))
+    } catch (error) {
+      // One damaged deploy must not hide the others.
+      console.error(`could not describe ${project}/${slug}:`, error)
+    }
+  }
+  deploys.sort((a, b) => Date.parse(b.deployedAt) - Date.parse(a.deployedAt))
+  sendJson(res, 200, deploys)
+}
+
 // Maintenance blocks none of this, because agents work on a deploy's data during it.
 function manageDeploy(req, res, urlPath) {
   if (!hasDeployToken(req)) return end(res, 401, 'bad token')
@@ -439,10 +508,10 @@ function manageDeploy(req, res, urlPath) {
   const [project, slug] = parts.slice(0, 2).map(name => kebabCase(name))
   const [resource, backup] = parts.slice(2)
   const isKnown = resource === 'backups' ? parts.length <= 4 : parts.length === 3
-  if (!isKnown || !['backups', 'data', 'db', 'maintenance', 'pulled'].includes(resource)) {
+  if (!isKnown || !['backups', 'data', 'db', 'info', 'maintenance', 'pulled'].includes(resource)) {
     return end(res, 404, 'not found')
   }
-  if (backup !== undefined && !SEGMENT.test(backup)) return end(res, 404, 'not found')
+  if (backup !== undefined && !SEGMENT.test(backup)) return end(res, 404, `no backup named ${backup}`)
 
   const slugDir = path.join(ROOT, project, slug)
   if (!SEGMENT.test(project) || !SEGMENT.test(slug) || !fs.existsSync(slugDir)) return end(res, 404, 'deploy not found')
@@ -454,6 +523,10 @@ function manageDeploy(req, res, urlPath) {
   function send(file, missing) {
     if (!statOrNull(file)?.isFile()) return end(res, 404, missing)
     sendFile(req, res, file, path.extname(file) === '.json' ? 'application/json' : 'application/vnd.sqlite3')
+  }
+
+  if (resource === 'info') {
+    return sendJson(res, 200, { ...describeDeploy(project, slug), backups: listBackups(slugDir).length })
   }
 
   if (resource === 'backups') {
@@ -718,6 +791,7 @@ http
       // Vary: * is needed because Nginx Proxy Manager ignores Cache-Control on assets.
       res.setHeader('Cache-Control', 'private, no-cache')
       res.setHeader('Vary', '*')
+      if (urlPath === '/_deploy') return listDeploys(req, res).catch(error => sendError(res, error))
       if (isManagement) return manageDeploy(req, res, urlPath)
       if (isScopedBurrowPath(urlPath)) return serveApi(req, res, urlPath)
       if (req.method === 'POST') return login(req, res, urlPath, search)
