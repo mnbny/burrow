@@ -331,6 +331,7 @@ try {
       { method: 'PUT', headers: basic },
       401,
     ],
+    ['the list of deploys without a token', `${host}/_deploy`, { headers: basic }, 401],
   ]) {
     const response = await fetch(url, options)
     await response.body?.cancel()
@@ -471,8 +472,10 @@ try {
   await rejectsWith(manage('pull', 'none', path.join(temp, 'nothing'), '--db'), /has no database/)
   console.log('ok: a new page keeps the live database, and replacing it needs maintenance and a fresh pull')
 
+  const notes = await deploy(await writeSite('notes', { 'notes.md': '# Notes', 'a.css': '' }), 'notes')
   const mixed = await writeSite('mixed', {
-    'index.html': '<script id="burrow-config" type="application/json">{"singletons":["note"]}</script>',
+    'index.html':
+      '<title>Q4 &amp;\n beyond\u001b[2J</title><script id="burrow-config" type="application/json">{"singletons":["note"]}</script>',
     'style.css': 'p {}',
   })
   await deploy(mixed, 'mixed', '--db', tasksDatabase, '--password', 'secret')
@@ -510,6 +513,22 @@ try {
   const jsonCopy = path.join(temp, 'mixed.json')
   await manage('pull', 'mixed', jsonCopy)
   assert.equal(JSON.parse(await readFile(jsonCopy)).data.note.text, 'kept')
+
+  await server.writeText('sqlite/none/.meta.json', '{')
+  const rows = (await runCli(host, ['list'])).split('\n').map(line => line.split(/ {2,}/))
+  const date = /^\d{4}-\d\d-\d\d$/
+  const [url, title, deployed, expires, ...settings] = rows[1]
+  assert.deepEqual([url, title], [`${mixedUrl}/`, 'Q4 & beyond [2J'], 'The newest deploy is not first')
+  assert(date.test(deployed) && date.test(expires) && deployed < expires)
+  assert.deepEqual(settings, ['yes', 'JSON, SQL', 'in maintenance'])
+  const listed = rows.map(row => row[0]).filter(link => link.startsWith(`${host}/sqlite/`))
+  assert(
+    listed.includes(single) && listed.includes(`${notes}notes.md`),
+    'A deploy without an index page has a dead link',
+  )
+  const slugs = await server.listDir('sqlite')
+  assert.deepEqual(listed.map(link => link.split('/')[4]).sort(), slugs.toSpliced(slugs.indexOf('none'), 1))
+  assert.doesNotMatch(await (await manageDirectly('GET', 'mixed', 'info')).text(), /secret/)
   assert.equal(await manage('maintenance', 'mixed', 'off'), 'Maintenance is off.')
   const styles = await fetch(`${mixedUrl}/style.css`, { headers: basic })
   assert.equal(styles.status, 200, 'A proxy kept the maintenance answer')
@@ -525,7 +544,17 @@ try {
     ['replace', '.sqlite'],
     ['reset', '.json'],
   ])
+  const details = Object.fromEntries((await manage('info', 'mixed')).split('\n').map(line => line.split(/ {2,}/)))
+  assert.deepEqual([details.Maintenance, details.Password, details.Backups], ['off', 'yes', '2'])
+  for (const [kind, key] of [
+    ['JSON data', 'note'],
+    ['SQL', 'version'],
+  ]) {
+    const response = await fetch(details[kind].split(' (')[0], { headers: basic })
+    assert.deepEqual(Object.keys(await response.json()), [key], `The ${kind} link is wrong`)
+  }
   console.log('ok: maintenance closes pages, files, sign-in, and both data APIs, and nothing is lost')
+  console.log('ok: list and info show every sound deploy, its settings and data, and links that open')
 
   await deploy(plain, 'races', '--db', tasksDatabase)
   await query('races', 'CREATE TABLE counter (n INTEGER)')

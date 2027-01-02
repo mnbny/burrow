@@ -1123,8 +1123,8 @@ try {
   const refusedFile = path.join(temp, 'refused.json')
   for (const [args, message] of [
     [['--slug', 'alpha', '--backup', 'missing.json'], /no backup named missing\.json/],
-    [['--slug', 'alpha', '--backup', '../.meta.json'], /404.*not found/],
-    [['--slug', 'alpha', '--backup', ''], /404.*not found/],
+    [['--slug', 'alpha', '--backup', '../.meta.json'], /no backup named \.\.\/\.meta\.json/],
+    [['--slug', 'alpha', '--backup', ''], /no backup named/],
     [['--slug', 'alpha', '--token', 'wrong'], /401.*bad token/],
     [['--slug', 'corrupt-check'], /this deploy has no JSON data/],
     [['--slug', 'never-deployed'], /deploy not found/],
